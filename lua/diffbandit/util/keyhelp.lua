@@ -14,6 +14,7 @@ M.SECTIONS = {
   "General",
   "Navigation",
   "Hunks",
+  "Scroll",
   "Files",
   "Commits",
   "Staging and actions",

@@ -519,6 +519,7 @@ and every other file switch, and focusing the panel puts the cursor on it.
 | `j` / `k` | Move through changed files and preview the selected file |
 | `<CR>` | Focus the diff for the selected file |
 | `]c` / `[c` | Navigate hunks in the selected file preview |
+| `J` / `K` | Scroll the previewed diff half a page down or up, keeping the cursor in the panel (a count scrolls that many half pages; `git.panel.keys.scroll_diff_down` / `scroll_diff_up`) |
 | `<Space>` | Toggle staged state for the selected file |
 | `a` | Open file actions for the selected file |
 | `gf` | Open the selected file in a new tab at the active hunk (the first, or the one `]c`/`[c` moved to) |
@@ -723,6 +724,8 @@ require("diffbandit").setup({
         toggle_dir = "za",
         refresh = "R",
         close = "q",
+        scroll_diff_down = "J", -- scroll the previewed diff from the panel
+        scroll_diff_up = "K",
       },
     },
   },

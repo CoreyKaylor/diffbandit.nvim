@@ -158,6 +158,67 @@ T["enter opens the selected file without preview on cursor"] = function()
   contains(opened_again, "focus=right", "<CR> focuses beta's diff")
 end
 
+-- Issue #47: J/K in the panel scroll the previewed diff half a page while
+-- the cursor stays in the panel; the scroll lock moves the other pane.
+T["J and K scroll the diff from the panel"] = function()
+  local dir = child_mod.case_dir("git-panel-scroll-diff")
+  local repo = state.init_repo(dir .. "/panel-scroll-diff-repo")
+  local base = {}
+  for i = 1, 200 do
+    base[i] = "line " .. i
+  end
+  state.write(repo .. "/long.txt", base)
+  state.git(repo, { "add", "long.txt" })
+  state.git(repo, { "commit", "-m", "baseline" })
+  local changed = vim.deepcopy(base)
+  changed[2] = "line 2 changed"
+  changed[190] = "line 190 changed"
+  state.write(repo .. "/long.txt", changed)
+
+  child:start({ lines = 24, cwd = repo })
+  child:cmd("DiffBanditCommitPanel"):settle()
+  child:keys("j")
+  child:settle()
+  local function view()
+    return child:lua([[
+      local session = require("diffbandit.state").sessions[vim.api.nvim_get_current_tabpage()]
+      local function top(win)
+        return vim.api.nvim_win_call(win, function() return vim.fn.line("w0") end)
+      end
+      return {
+        focus_panel = vim.api.nvim_get_current_win() == session.panel.nav_win,
+        left = top(session.left_win),
+        right = top(session.right_win),
+      }
+    ]])
+  end
+  local before = view()
+  child:keys("J")
+  child:settle()
+  local down = view()
+  child:keys("2J")
+  child:settle()
+  local down_more = view()
+  child:keys("3K")
+  child:settle()
+  local up = view()
+  child:stop()
+
+  MiniTest.expect.equality(before.focus_panel, true)
+  MiniTest.expect.equality(down.focus_panel, true)
+  if not (down.right > before.right) then
+    fail("panel J should scroll the right pane", vim.inspect({ before = before, down = down }))
+  end
+  MiniTest.expect.equality(down.left, down.right)
+  if not (down_more.right > down.right) then
+    fail("panel 2J should scroll further", vim.inspect({ down = down, down_more = down_more }))
+  end
+  MiniTest.expect.equality(down_more.left, down_more.right)
+  MiniTest.expect.equality(up.right, before.right)
+  MiniTest.expect.equality(up.left, before.left)
+  MiniTest.expect.equality(up.focus_panel, true)
+end
+
 T["panel file actions"] = function()
   local dir = child_mod.case_dir("git-panel-file-actions")
   local repo = state.init_repo(dir .. "/panel-file-actions-repo")

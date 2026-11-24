@@ -232,6 +232,11 @@ local defaults = {
         refresh = "R",
         toggle_panel = "gzp",
         close = "q",
+        -- Scroll the previewed diff half a page without leaving the panel
+        -- (a count scrolls that many half pages). The scroll lock moves the
+        -- other pane.
+        scroll_diff_down = "J",
+        scroll_diff_up = "K",
       },
     },
   },

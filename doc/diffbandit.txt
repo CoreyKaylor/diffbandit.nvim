@@ -554,6 +554,10 @@ Panel mappings:
                 files in the same order as ]f / [f. Opening a file
                 inside a collapsed folder expands it.
   ]c / [c       Navigate hunks in the selected file preview.
+  J / K         Scroll the previewed diff half a page down / up while the
+                cursor stays in the panel; a count scrolls that many half
+                pages. The scroll lock moves the other pane. In a read-only
+                review they work from the details window too.
   <Space>       Toggle staged state for the selected file.
   a             Open file actions for the selected file.
   gf            Open the selected file in a new tab at the active hunk: the
@@ -734,6 +738,8 @@ Common configuration:
           refresh = "R",
           toggle_panel = "gzp",
           close = "q",
+          scroll_diff_down = "J",
+          scroll_diff_up = "K",
         },
       },
     },

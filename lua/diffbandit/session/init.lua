@@ -2561,6 +2561,35 @@ function Session:focus_source()
   return false
 end
 
+--- Scroll the diff half a page ("down" or "up") without focusing it, `count`
+--- times, like <C-d>/<C-u> in the pane. The pane last used (the right one by
+--- default, the left when the right is empty) scrolls; the scroll lock moves
+--- the other through WinScrolled. The count repeats the scroll rather than
+--- going to <C-d>, which would keep it in the pane's 'scroll' option.
+function Session:scroll_diff(direction, count)
+  local target = self.last_source_win
+  if not (target and vim.api.nvim_win_is_valid(target)) then
+    target = self.right_win
+  end
+  if target == self.right_win and self.left_win and vim.api.nvim_win_is_valid(self.left_win)
+      and self.right_buf and vim.api.nvim_buf_is_valid(self.right_buf)
+      and vim.api.nvim_buf_line_count(self.right_buf) <= 1
+      and vim.api.nvim_buf_get_lines(self.right_buf, 0, 1, false)[1] == "" then
+    target = self.left_win
+  end
+  if not (target and vim.api.nvim_win_is_valid(target)) then
+    return false
+  end
+  local key = direction == "up" and "\21" or "\4"
+  local times = math.max(1, tonumber(count) or 1)
+  pcall(vim.api.nvim_win_call, target, function()
+    for _ = 1, times do
+      pcall(vim.cmd, "normal! " .. key)
+    end
+  end)
+  return true
+end
+
 function Session:toggle_log_dock()
   local dock = self.log_dock
   if dock and dock.win and vim.api.nvim_win_is_valid(dock.win) then

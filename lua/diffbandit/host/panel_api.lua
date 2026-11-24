@@ -44,6 +44,10 @@ function M.goto_prev_chunk(host)
   return call(host, "goto_prev_chunk")
 end
 
+function M.scroll_diff(host, direction, count)
+  return call(host, "scroll_diff", direction, count)
+end
+
 function M.has(host, name)
   return type(host and host[name]) == "function"
 end
