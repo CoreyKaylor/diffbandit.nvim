@@ -168,6 +168,7 @@ local defaults = {
     auto_open = false,
   },
   git = {
+    staging = true,
     default_mode = "all",
     default_scope = "repo",
     binary_view = "hex",
@@ -369,6 +370,10 @@ function M.close_key(cfg, override)
     return defaults.navigation.close_key
   end
   return (nav.close_key and nav.close_key ~= "") and nav.close_key or nil
+end
+
+function M.staging_enabled(config)
+  return M.section(config, "git").staging ~= false
 end
 
 function M.apply(user)

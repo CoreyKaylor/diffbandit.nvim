@@ -136,7 +136,7 @@ local function create_buffers(session)
   local center_header_buf = session.status_enabled and vim.api.nvim_create_buf(false, true) or nil
   local right_header_buf = session.status_enabled and vim.api.nvim_create_buf(false, true) or nil
   local panel_nav_buf = session.panel_enabled and vim.api.nvim_create_buf(false, true) or nil
-  local panel_commit_buf = session.panel_enabled and vim.api.nvim_create_buf(false, true) or nil
+  local panel_commit_buf = panel_nav_buf and not session:panel_nav_only() and vim.api.nvim_create_buf(false, true) or nil
   if panel_nav_buf then
     local nav_prefix = session.panel_mode == "review" and "diffbandit-review-" or "diffbandit-changes-"
     pcall(vim.api.nvim_buf_set_name, panel_nav_buf, nav_prefix .. tostring(session.id))
@@ -164,9 +164,7 @@ local function create_buffers(session)
       mode = session.panel_mode,
       details = session.panel_details,
       visible = false,
-      -- A review opened from the Git log shows the commit in the docked
-      -- log's detail pane, so its panel is just the file tree.
-      nav_only = session:docks_log(),
+      nav_only = not panel_commit_buf,
     }
   end
 

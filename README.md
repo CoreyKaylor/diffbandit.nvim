@@ -636,6 +636,10 @@ selection restored.
 Open the panel with `:DiffBandit commit`, or press `C` from a Git diff
 opened by `:DiffBandit git`.
 
+Set `git.staging = false` to hide the commit editor, staging indicators,
+and staging shortcuts. The file list and read-only commit details stay visible.
+The setting does not change the Git index or disable saving merge resolutions.
+
 The file open in the diff is marked with a bar and a highlighted row
 (`DiffBanditPanelCurrent`, `DiffBanditPanelCurrentMarker`) that follows `]f`/`[f`
 and every other file switch, and focusing the panel puts the cursor on it.

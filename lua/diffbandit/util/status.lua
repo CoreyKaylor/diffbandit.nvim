@@ -195,9 +195,10 @@ function M.build(session)
     local hunk_pos = hunk_position(session)
     local status = entry_status(session)
     local detail = entry_detail(session)
-    local staged = tostring(count_staged_chunks(session))
-      .. "/"
-      .. tostring(#(session.view and session.view.chunks or {}))
+    local staged
+    if config_mod.staging_enabled(session.config) then
+      staged = tostring(count_staged_chunks(session)) .. "/" .. tostring(#(session.view and session.view.chunks or {}))
+    end
     local vcs_name = (session.file_queue or {}).vcs
     center_parts[#center_parts + 1] = icons.git .. ":" .. (vcs_name and vcs_name ~= "git" and (vcs_name .. " ") or "") .. mode
     center_parts[#center_parts + 1] = icons.file .. " " .. file_pos
@@ -208,7 +209,9 @@ function M.build(session)
     if detail and detail ~= "" then
       center_parts[#center_parts + 1] = detail
     end
-    center_parts[#center_parts + 1] = icons.staged .. " " .. staged
+    if staged then
+      center_parts[#center_parts + 1] = icons.staged .. " " .. staged
+    end
 
     center_compact = table.concat(vim.tbl_filter(function(part)
       return part and part ~= ""

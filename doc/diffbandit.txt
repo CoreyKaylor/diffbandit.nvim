@@ -632,6 +632,10 @@ COMMIT PANEL                                  *diffbandit-commit-panel*
 Open the panel with |:DiffBandit-commit| or press |diffbandit-C| from a
 Git diff opened by |:DiffBandit-git|.
 
+Set `git.staging = false` to hide the commit editor, staging indicators,
+and staging shortcuts. The file list and read-only commit details stay visible.
+The setting does not change the Git index or disable saving merge resolutions.
+
 Panel mappings:
 
   j / k         Move through changed files and preview the selected file.
