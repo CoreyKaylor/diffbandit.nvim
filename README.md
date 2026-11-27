@@ -741,6 +741,13 @@ Staged hunks show an indicator next to the right-side line numbers. The default
 symbols are plain Unicode squares so the UI remains usable without a patched
 font.
 
+## Copy a Source Reference
+
+Run `:DiffBandit copy-reference` in a source pane to copy `path:line` to the
+clipboard. An optional register argument selects another destination.
+Give the command a line range to copy `path:first-last`. The line
+numbers refer to the displayed version, not to the current working tree.
+
 ## Binary Files
 
 Binary files render as a read-only hex diff by default. Configure the hex view

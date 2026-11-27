@@ -429,6 +429,12 @@ panel or the Git log dock, they always step from the active hunk.
   ]s            Snap the other pane to the line facing the cursor line,
                 preserving the cursor's screen offset.
 
+                                             *diffbandit-copy-reference*
+Run `:DiffBandit copy-reference` in a source pane to copy `path:line` to the
+clipboard. An optional register argument selects another destination.
+Give the command a line range to copy `path:first-last`. The line
+numbers refer to the displayed version, not to the current working tree.
+
                                                        *diffbandit-gf*
   gf            Open the file in a new tab at the cursor line (and column).
                 A Git or jj review opens the working-tree file: a line from

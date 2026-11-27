@@ -1921,6 +1921,18 @@ function M.git_file(path, opts)
   return M.git(opts)
 end
 
+function M.copy_reference(first, last, register)
+  local session = current_session()
+  first = first or vim.fn.line(".")
+  local reference = session and session.source_reference and session:source_reference(first, last or first)
+  if not reference then
+    nvim.notify_info("Select lines in a DiffBandit source pane")
+    return false
+  end
+  vim.fn.setreg(register or "+", reference, "v")
+  return true
+end
+
 function M.toggle_stage_hunk()
   return call_current_session("toggle_stage_hunk")
 end
