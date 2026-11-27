@@ -1,4 +1,5 @@
 local nvim = require("diffbandit.util.nvim")
+local config_mod = require("diffbandit.config")
 local amend_mode = require("diffbandit.util.amend_mode")
 local panel_mod = require("diffbandit.panel")
 local queue_host = require("diffbandit.host.queue")
@@ -24,9 +25,11 @@ function CommitPanel.start(config, queue, opts)
   self.ns = vim.api.nvim_create_namespace("DiffBanditCommitPanel" .. tostring(self.id))
   self.start_diff = opts.start_diff
   self.start_merge = opts.start_merge
+  local show_staging = config_mod.staging_enabled(config)
   self.panel = {
     nav_buf = create_buffer("nofile", "diffbandit-changes-" .. tostring(self.id)),
-    commit_buf = create_buffer("acwrite", "diffbandit-commit-" .. tostring(self.id)),
+    nav_only = not show_staging,
+    commit_buf = show_staging and create_buffer("acwrite", "diffbandit-commit-" .. tostring(self.id)) or nil,
     message_lines = { "" },
     amend = false,
     visible = false,
