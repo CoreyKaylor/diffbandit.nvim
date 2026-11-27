@@ -1921,6 +1921,29 @@ function M.git_file(path, opts)
   return M.git(opts)
 end
 
+function M.copy_reference(first, last, register)
+  first = first == nil and vim.fn.line(".") or first
+  last = last == nil and first or last
+  register = register == nil and "+" or register
+  if type(register) ~= "string" or not register:match('^[a-zA-Z0-9"+*]$') then
+    nvim.notify_error("expected a single writable register", "DiffBandit copy-reference")
+    return false
+  end
+  if type(first) ~= "number" or type(last) ~= "number" or first % 1 ~= 0 or last % 1 ~= 0
+      or first < 1 or last < first then
+    nvim.notify_error("expected a positive, ordered integer line range", "DiffBandit copy-reference")
+    return false
+  end
+  local session = current_session()
+  local reference = session and session.source_reference and session:source_reference(first, last)
+  if not reference then
+    nvim.notify_info("select lines in a DiffBandit source pane")
+    return false
+  end
+  vim.fn.setreg(register or "+", reference, "v")
+  return true
+end
+
 function M.toggle_stage_hunk()
   return call_current_session("toggle_stage_hunk")
 end
