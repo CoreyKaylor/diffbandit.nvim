@@ -8,6 +8,7 @@ local layout = require("diffbandit.util.layout")
 local winbar = require("diffbandit.util.winbar")
 local config_mod = require("diffbandit.config")
 local keyhelp = require("diffbandit.util.keyhelp")
+local events = require("diffbandit.events")
 
 local Folder = {}
 Folder.__index = Folder
@@ -422,6 +423,7 @@ function Folder.start(left_path, right_path, config, opts)
 
   local self = setmetatable({}, Folder)
   self.id = state.next_session_id()
+  self.kind = "folder"
   self.config = config
   self.left_root = left_root
   self.right_root = right_root
@@ -444,6 +446,7 @@ function Folder.start(left_path, right_path, config, opts)
   self:setup_autocmds()
   self:setup_keymaps()
   state.register(self)
+  events.emit("DiffBanditSessionOpen", events.snapshot(self))
   return self
 end
 
@@ -1252,6 +1255,7 @@ function Folder:dispose()
   end
   self.disposed = true
   self.compare_generation = self.compare_generation + 1
+  events.emit("DiffBanditSessionClose", events.close_data(self))
   state.unregister(self.tabpage)
   if self.autocmd_group then
     pcall(vim.api.nvim_del_augroup_by_id, self.autocmd_group)

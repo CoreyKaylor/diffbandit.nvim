@@ -26,6 +26,7 @@ local kitty = require("diffbandit.kitty")
 local winbar = require("diffbandit.util.winbar")
 local layout = require("diffbandit.util.layout")
 local open_file = require("diffbandit.session.open_file")
+local events = require("diffbandit.events")
 
 local Session = {}
 Session.__index = Session
@@ -104,6 +105,7 @@ function Session.start(sources, config, opts)
   opts = opts or {}
   local self = setmetatable({}, Session)
   self.id = state.next_session_id()
+  self.kind = "diff"
   self.config = config
   self.file_queue = opts.queue
   self.file_queue_index = opts.queue and (opts.queue.index or 1) or nil
@@ -225,6 +227,7 @@ function Session.start(sources, config, opts)
     end)
   end
   self:note_chunk_anchor()
+  events.emit("DiffBanditSessionOpen", events.snapshot(self))
 
   return self
 end
@@ -1474,6 +1477,7 @@ function Session:dispose()
   end
   panel_mod.save_draft(self)
   self.disposed = true
+  events.emit("DiffBanditSessionClose", events.close_data(self))
   kitty.detach(self)
   self:clear_keymaps()
   panel_mod.delete_buffers(self)
@@ -2230,6 +2234,7 @@ function Session:goto_queue_file(index, chunk_position, opts)
     nvim.notify_error(replace_err)
     return false
   end
+  events.emit("DiffBanditFileChanged", events.file_data(self))
   actions.note_file_shown(self)
   if self.panel and not opts.skip_panel_render then
     panel_mod.render(self, resolved_index)

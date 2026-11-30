@@ -23,6 +23,7 @@ local view_builder = require("diffbandit.diff.view")
 local connector_width = require("diffbandit.connector.width")
 local config_mod = require("diffbandit.config")
 local kitty = require("diffbandit.kitty")
+local events = require("diffbandit.events")
 
 local Merge = {}
 Merge.__index = Merge
@@ -343,6 +344,7 @@ function Merge.start(data, config, opts)
   local self = setmetatable({}, Merge)
   self.config = config or state.get_config()
   self.id = state.next_session_id()
+  self.kind = "merge"
   self.ns = vim.api.nvim_create_namespace("DiffBanditMerge" .. tostring(self.id))
   self.result_left_ns = vim.api.nvim_create_namespace("DiffBanditMergeResultLeft" .. tostring(self.id))
   self.result_right_ns = vim.api.nvim_create_namespace("DiffBanditMergeResultRight" .. tostring(self.id))
@@ -573,6 +575,7 @@ function Merge.start(data, config, opts)
     vim.api.nvim_set_current_win(self.result_win)
   end
   state.register(self)
+  events.emit("DiffBanditSessionOpen", events.snapshot(self))
   return self, nil
 end
 
@@ -2912,6 +2915,7 @@ function Merge:close(from_autocmd)
   panel_mod.save_draft(self)
   local result_status = self:result_status()
   self.disposed = true
+  events.emit("DiffBanditSessionClose", events.close_data(self))
   kitty.detach(self)
   self:clear_keymaps()
   if self.augroup then
