@@ -23,6 +23,7 @@ local Folder = lazy("diffbandit.folder")
 local git_workflows = lazy("diffbandit.git.workflows")
 local queue_host = require("diffbandit.host.queue")
 local config_mod = require("diffbandit.config")
+local events = require("diffbandit.events")
 
 local M = {}
 
@@ -187,6 +188,57 @@ function M.is_running(query)
     return M.has_session(tab) or (include_panel and live_panel(tab) ~= nil)
   end
   return false
+end
+
+-- Curated snapshot of the live session in `tabpage` (default: current tab), or
+-- nil when there is none. The snapshot is a fresh, deep-copy-safe table.
+function M.get_session(tabpage)
+  local session = live_session(tabpage)
+  if not session then
+    return nil
+  end
+  return events.snapshot(session)
+end
+
+function M.get_current_session()
+  return M.get_session()
+end
+
+-- Curated snapshots of every live session, sorted by tabpage.
+function M.get_sessions()
+  local tabs = {}
+  for tabpage, session in pairs(state.sessions) do
+    if session and not session.disposed then
+      tabs[#tabs + 1] = tabpage
+    end
+  end
+  table.sort(tabs)
+  local snapshots = {}
+  for i, tabpage in ipairs(tabs) do
+    snapshots[i] = events.snapshot(state.sessions[tabpage])
+  end
+  return snapshots
+end
+
+-- File-queue view for the live session in `tabpage` (default: current tab), or
+-- nil when there is no session or the session has no file queue.
+function M.get_session_files(tabpage)
+  local session = live_session(tabpage)
+  local queue = session and session.file_queue
+  if not queue then
+    return nil
+  end
+  return {
+    file_index = session.file_queue_index or queue.index or 1,
+    file_count = #(queue.entries or {}),
+    files = (function()
+      local files = {}
+      for i, entry in ipairs(queue.entries or {}) do
+        files[i] = { path = entry.path, old_path = entry.old_path }
+      end
+      return files
+    end)(),
+  }
 end
 
 local function call_current_session(method, ...)
