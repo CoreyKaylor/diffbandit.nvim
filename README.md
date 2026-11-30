@@ -1044,6 +1044,13 @@ if diffbandit.owns_buffer(bufnr) then end                    -- session/panel ow
 if diffbandit.is_running({ buf = bufnr }) then end           -- same
 if diffbandit.is_running({ panel = true }) then end          -- current tab, include commit_panel
 if diffbandit.is_running({ any = true, panel = true }) then end
+
+-- Session snapshot getters (fresh, curated copies; never live state).
+diffbandit.get_session()               -- current-tab snapshot, or nil
+diffbandit.get_session(tabpage)        -- that tab
+diffbandit.get_current_session()       -- alias for get_session()
+diffbandit.get_sessions()              -- all live sessions, sorted by tabpage
+diffbandit.get_session_files()         -- { file_index, file_count, files }, or nil
 ```
 
 Hunk actions are also exposed as Lua functions:
@@ -1057,6 +1064,33 @@ diffbandit.apply_left_hunk()
 diffbandit.apply_right_hunk()
 diffbandit.undo()
 ```
+
+### Integration events
+
+DiffBandit emits `User` autocmds so other plugins (such as review.nvim) can
+react to session lifecycle changes without reaching into private state. Every
+event carries a documented, function-free `data` table and fires synchronously
+once internal state is consistent.
+
+```lua
+vim.api.nvim_create_autocmd("User", {
+  pattern = "DiffBandit*",
+  callback = function(args)
+    local event, data = args.match, args.data
+  end,
+})
+```
+
+| Event | When | `data` |
+|-------|------|--------|
+| `DiffBanditSessionOpen` | a diff / merge / folder session opens | curated snapshot: `{ id, tabpage, kind, vcs, left_buf, right_buf, left_path, right_path, left_editable, right_editable, local_buf, remote_buf, result_buf, path, title, left_root, right_root, file_index, file_count, files }` |
+| `DiffBanditSessionClose` | a session disposes | `{ tabpage, id, kind }` |
+| `DiffBanditFileChanged` | the active file changes in a queue-backed diff session | `{ tabpage, id, kind = "diff", path, old_path, index, file_count }` |
+
+`kind` is `"diff"`, `"merge"`, or `"folder"`; `vcs` is the queue's backend
+(`"git"` / `"jj"`) or `nil`. `DiffBanditSessionClose` fires exactly once per
+session. The snapshot getters return fresh copies, never a live reference to
+internal session state.
 
 ## Testing
 

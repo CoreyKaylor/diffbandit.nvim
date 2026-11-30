@@ -17,6 +17,7 @@ CONTENTS                                                     *diffbandit*
  12. Lua API                                       |diffbandit-lua-api|
  13. Testing                                       |diffbandit-testing|
  14. Jujutsu (jj)                                  |diffbandit-jj|
+ 15. Integration events                             |diffbandit-events|
 
 ==============================================================================
 OVERVIEW                                            *diffbandit-overview*
@@ -900,6 +901,12 @@ LUA API                                              *diffbandit-lua-api*
   diffbandit.apply_left_others()
   diffbandit.apply_right_others()
   diffbandit.undo()
+
+  diffbandit.get_session()                  -- current-tab snapshot, or nil
+  diffbandit.get_session(tabpage)           -- that tab
+  diffbandit.get_current_session()          -- alias for get_session()
+  diffbandit.get_sessions()                 -- all live sessions, by tabpage
+  diffbandit.get_session_files()            -- { file_index, file_count, files }
 <
                                                 *diffbandit-editable-left*
 In a two-file view (|diffbandit-lua-api| `files()`) the right pane is the real
@@ -916,6 +923,69 @@ Each action changes only its target buffer; unsaved buffers survive closing
 the view. If a file changes on disk after it was read, hunk actions into it
 stop until you reload it (|:edit|). Diffing a file against itself keeps the
 left side read-only. Git diff sessions are not affected.
+
+==============================================================================
+INTEGRATION EVENTS                                 *diffbandit-events*
+
+DiffBandit notifies other plugins of session lifecycle changes through `User`
+autocmd events. Each event carries a documented, function-free `data` table.
+Register a handler with |nvim_create_autocmd()|:
+
+>
+  vim.api.nvim_create_autocmd("User", {
+    pattern = "DiffBandit*",
+    callback = function(args)
+      local event, data = args.match, args.data
+    end,
+  })
+<
+
+Events fire synchronously once internal state is consistent: open events after
+the session is registered, close events after it is disposed. A handler that
+needs the fully-painted UI should schedule its own work with |vim.schedule()|.
+
+                                                  *DiffBanditSessionOpen*
+DiffBanditSessionOpen
+  A diff, merge, or folder session opened. `data` is a curated snapshot:
+
+    id              session id
+    tabpage         tabpage the session lives in
+    kind            "diff" | "merge" | "folder"
+    vcs             "git" | "jj" | nil (queue backend, when a queue exists)
+    left_buf        left pane buffer (diff, folder)
+    right_buf       right pane buffer (diff, folder)
+    left_path       left file path (diff)
+    right_path      right file path (diff)
+    left_editable   left pane editable (diff)
+    right_editable  right pane editable (diff)
+    local_buf       "local" side buffer (merge)
+    remote_buf      "remote" side buffer (merge)
+    result_buf      result buffer (merge)
+    path            conflicted file path (merge)
+    title           folder title (folder)
+    left_root       left folder root (folder)
+    right_root      right folder root (folder)
+    file_index      active file index (queue-backed)
+    file_count      number of files (queue-backed)
+    files           { { path, old_path }, ... } (queue-backed)
+
+                                                  *DiffBanditSessionClose*
+DiffBanditSessionClose
+  A session disposed. `data` is `{ tabpage, id, kind }`. Fires exactly once
+  per session; closing an already-disposed session is a no-op.
+
+                                                  *DiffBanditFileChanged*
+DiffBanditFileChanged
+  The active file changed in a queue-backed diff session (|diffbandit-]f|,
+  |diffbandit-[f|). `data` is `{ tabpage, id, kind = "diff", path, old_path,
+  index, file_count }`; `path`/`old_path` are the new queue entry's path and
+  rename source.
+
+                                              *diffbandit-integration*
+Read the current state with the |diffbandit-lua-api| getters `get_session()`,
+`get_current_session()`, `get_sessions()`, and `get_session_files()`. Each
+returns a fresh, curated snapshot (never a live reference to internal session
+state), so a consumer may mutate the result freely.
 
 ==============================================================================
 TESTING                                              *diffbandit-testing*
