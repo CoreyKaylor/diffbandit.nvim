@@ -32,11 +32,14 @@ function M.snapshot(host)
     tabpage = host.tabpage,
     kind = host.kind,
     vcs = has_queue and queue.vcs or nil,
+    git_root = has_queue and queue.root or host.root or nil,
     -- diff (and folder panes)
     left_buf = host.left_buf,
     right_buf = host.right_buf,
     left_path = host.left and host.left.path,
     right_path = host.right and host.right.path,
+    left_relpath = host.left and host.left.git_relpath or nil,
+    right_relpath = host.right and host.right.git_relpath or nil,
     left_editable = host.left ~= nil and host.left.editable ~= nil,
     right_editable = host.right ~= nil and host.right.editable ~= nil,
     -- merge

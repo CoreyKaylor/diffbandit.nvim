@@ -2521,6 +2521,7 @@ function Merge:goto_queue_file(index, chunk_position, opts)
     return false
   end
   state.register(session)
+  events.emit("DiffBanditSessionOpen", events.snapshot(session))
   -- Replace this merge view rather than stacking a tab per switch (issue #20).
   self:close()
   if session.tabpage and vim.api.nvim_tabpage_is_valid(session.tabpage) then

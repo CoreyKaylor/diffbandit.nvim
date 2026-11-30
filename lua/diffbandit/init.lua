@@ -73,6 +73,7 @@ local function start_session(left_source, right_source, opts)
     return nil, err
   end
   state.register(session)
+  events.emit("DiffBanditSessionOpen", events.snapshot(session))
   return session
 end
 
@@ -239,6 +240,22 @@ function M.get_session_files(tabpage)
       return files
     end)(),
   }
+end
+
+-- Jump the queue-backed session in `tabpage` (default: current tab) to the
+-- entry whose path or old_path matches `path`. Returns true on success.
+function M.goto_file(tabpage, path)
+  local session = live_session(tabpage)
+  local queue = session and session.file_queue
+  if not queue then
+    return false
+  end
+  for i, entry in ipairs(queue.entries or {}) do
+    if entry.path == path or entry.old_path == path then
+      return session:goto_queue_file(i, "top")
+    end
+  end
+  return false
 end
 
 local function call_current_session(method, ...)

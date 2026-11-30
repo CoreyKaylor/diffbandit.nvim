@@ -227,7 +227,6 @@ function Session.start(sources, config, opts)
     end)
   end
   self:note_chunk_anchor()
-  events.emit("DiffBanditSessionOpen", events.snapshot(self))
 
   return self
 end

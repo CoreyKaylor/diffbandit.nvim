@@ -25,23 +25,32 @@ local function find_event(name)
   return nil
 end
 
--- (1) Session.start emits DiffBanditSessionOpen with a curated diff snapshot.
+-- (1) Opening a diff session emits DiffBanditSessionOpen after registration.
 do
   events = {}
-  local session = assert((Session.start({
-    left = source_mod.from_lines({ "left original" }, nil, "left"),
-    right = source_mod.from_lines({ "right original" }, nil, "right"),
-  }, config, {})))
+  local diffbandit = require("diffbandit")
+  local saved_sessions = state_mod.sessions
+  state_mod.sessions = {}
+
+  local b1 = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_lines(b1, 0, -1, false, { "left original" })
+  local b2 = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_lines(b2, 0, -1, false, { "right original" })
+  local session = assert(diffbandit.buffers(b1, b2))
 
   local open_ev = find_event("DiffBanditSessionOpen")
-  assert_eq(open_ev ~= nil, true, "Session.start should emit DiffBanditSessionOpen")
+  assert_eq(open_ev ~= nil, true, "opening a diff session should emit DiffBanditSessionOpen")
   assert_eq(open_ev.data.kind, "diff", "DiffBanditSessionOpen data.kind should be 'diff'")
   assert_eq(open_ev.data.tabpage, session.tabpage, "DiffBanditSessionOpen data.tabpage should match the session tab")
   assert_eq(open_ev.data.id, session.id, "DiffBanditSessionOpen data.id should match the session id")
   assert_eq(open_ev.data.left_buf, session.left_buf, "DiffBanditSessionOpen data.left_buf should match the left buffer")
   assert_eq(open_ev.data.right_buf, session.right_buf, "DiffBanditSessionOpen data.right_buf should match the right buffer")
 
+  -- The open event fires after registration, so get_session() already sees it.
+  assert_ne(diffbandit.get_session(session.tabpage), nil, "open event should fire after the session is registered")
+
   session:close()
+  state_mod.sessions = saved_sessions
 end
 
 -- (2) session:close() emits DiffBanditSessionClose exactly once.
@@ -260,4 +269,82 @@ do
   assert_eq(folder_close.data.kind, "folder", "folder DiffBanditSessionClose data.kind should be 'folder'")
   assert_eq(folder_close.data.id, folder_id, "folder DiffBanditSessionClose data.id should match")
   assert_eq(folder_close.data.tabpage, folder_tab, "folder DiffBanditSessionClose data.tabpage should match")
+end
+
+-- (7) goto_file jumps a queue-backed session to the entry matching a path.
+do
+  local diffbandit = require("diffbandit")
+  local saved_sessions = state_mod.sessions
+  state_mod.sessions = {}
+
+  local entries = {
+    { path = "a.txt" },
+    { path = "b.txt", old_path = "old-a.txt" },
+  }
+  local queue = {
+    kind = "git",
+    vcs = "git",
+    index = 1,
+    entries = entries,
+    load = function(i)
+      return {
+        left = source_mod.from_lines({ entries[i].path }, nil, "left"),
+        right = source_mod.from_lines({ entries[i].path }, nil, "right"),
+      }
+    end,
+  }
+
+  events = {}
+  local session = assert((Session.start({
+    left = source_mod.from_lines({ "a.txt" }, nil, "left"),
+    right = source_mod.from_lines({ "a.txt" }, nil, "right"),
+  }, config, { queue = queue, chunk_position = "top" })))
+  state_mod.register(session)
+
+  assert_eq(type(diffbandit.goto_file), "function", "goto_file should be a public function")
+
+  assert_eq(diffbandit.goto_file(session.tabpage, "b.txt"), true, "goto_file should navigate by entry path")
+  assert_eq(session.file_queue_index, 2, "goto_file should advance to the matched index")
+
+  local file_ev = find_event("DiffBanditFileChanged")
+  assert_ne(file_ev, nil, "goto_file should emit DiffBanditFileChanged")
+  assert_eq(file_ev.data.path, "b.txt", "goto_file file-change path should be the target path")
+
+  assert_eq(diffbandit.goto_file(session.tabpage, "old-a.txt"), true, "goto_file should navigate by entry old_path")
+
+  assert_eq(diffbandit.goto_file(session.tabpage, "missing.txt"), false, "goto_file should be false for an unknown path")
+
+  session:close()
+  state_mod.sessions = saved_sessions
+end
+
+-- (8) the snapshot exposes git_root and git-relative paths.
+do
+  local diffbandit = require("diffbandit")
+  local saved_sessions = state_mod.sessions
+  state_mod.sessions = {}
+
+  local left = source_mod.from_lines({ "a" }, "/repo/src/a.txt", "left")
+  left.git_relpath = "src/a.txt"
+  local right = source_mod.from_lines({ "b" }, "/repo/src/a.txt", "right")
+  right.git_relpath = "src/a.txt"
+  local queue = {
+    kind = "git",
+    vcs = "git",
+    root = "/repo",
+    entries = { { path = "src/a.txt" } },
+  }
+
+  local session = assert((Session.start({ left = left, right = right }, config, { queue = queue })))
+  state_mod.register(session)
+
+  local snap = diffbandit.get_session(session.tabpage)
+  assert_ne(snap, nil, "get_session should return a snapshot")
+  assert_eq(snap.git_root, "/repo", "snapshot git_root should be the queue root")
+  assert_eq(snap.left_path, "/repo/src/a.txt", "snapshot left_path should be the absolute path")
+  assert_eq(snap.left_relpath, "src/a.txt", "snapshot left_relpath should be the source git_relpath")
+  assert_eq(snap.right_relpath, "src/a.txt", "snapshot right_relpath should be the source git_relpath")
+
+  session:close()
+  state_mod.sessions = saved_sessions
 end
