@@ -38,6 +38,7 @@ local specs = {
   "10_connector.lua",
   "12_eol.lua",
   "15_running.lua",
+  "16_events.lua",
   "20_git_merge.lua",
   "25_launcher.lua",
   "27_keyhelp.lua",

@@ -1,0 +1,263 @@
+-- Suite: public session events + snapshot getters (planned integration surface).
+--
+-- The User autocmds (DiffBanditSessionOpen / DiffBanditSessionClose /
+-- DiffBanditFileChanged) and the snapshot getters (get_session,
+-- get_current_session, get_sessions, get_session_files) on require("diffbandit")
+-- are not implemented yet. These suites document their contract and fail until
+-- they land. See PLAN-integration-surface.md.
+
+local events = {}
+local group = vim.api.nvim_create_augroup("DiffBanditEventTest", { clear = true })
+vim.api.nvim_create_autocmd("User", {
+  group = group,
+  pattern = "DiffBandit*",
+  callback = function(args)
+    table.insert(events, { name = args.match, data = args.data })
+  end,
+})
+
+local function find_event(name)
+  for _, e in ipairs(events) do
+    if e.name == name then
+      return e
+    end
+  end
+  return nil
+end
+
+-- (1) Session.start emits DiffBanditSessionOpen with a curated diff snapshot.
+do
+  events = {}
+  local session = assert((Session.start({
+    left = source_mod.from_lines({ "left original" }, nil, "left"),
+    right = source_mod.from_lines({ "right original" }, nil, "right"),
+  }, config, {})))
+
+  local open_ev = find_event("DiffBanditSessionOpen")
+  assert_eq(open_ev ~= nil, true, "Session.start should emit DiffBanditSessionOpen")
+  assert_eq(open_ev.data.kind, "diff", "DiffBanditSessionOpen data.kind should be 'diff'")
+  assert_eq(open_ev.data.tabpage, session.tabpage, "DiffBanditSessionOpen data.tabpage should match the session tab")
+  assert_eq(open_ev.data.id, session.id, "DiffBanditSessionOpen data.id should match the session id")
+  assert_eq(open_ev.data.left_buf, session.left_buf, "DiffBanditSessionOpen data.left_buf should match the left buffer")
+  assert_eq(open_ev.data.right_buf, session.right_buf, "DiffBanditSessionOpen data.right_buf should match the right buffer")
+
+  session:close()
+end
+
+-- (2) session:close() emits DiffBanditSessionClose exactly once.
+do
+  events = {}
+  local session = assert((Session.start({
+    left = source_mod.from_lines({ "left" }, nil, "left"),
+    right = source_mod.from_lines({ "right" }, nil, "right"),
+  }, config, {})))
+  local id = session.id
+  local tabpage = session.tabpage
+
+  session:close()
+  session:close()
+
+  local close_evs = {}
+  for _, e in ipairs(events) do
+    if e.name == "DiffBanditSessionClose" then
+      close_evs[#close_evs + 1] = e
+    end
+  end
+  assert_eq(#close_evs, 1, "closing a session should emit DiffBanditSessionClose exactly once")
+  assert_eq(close_evs[1].data.kind, "diff", "DiffBanditSessionClose data.kind should be 'diff'")
+  assert_eq(close_evs[1].data.id, id, "DiffBanditSessionClose data.id should match the closed session")
+  assert_eq(close_evs[1].data.tabpage, tabpage, "DiffBanditSessionClose data.tabpage should match the closed session")
+end
+
+-- (3) get_session() returns a curated copy; get_current_session() aliases it.
+do
+  local diffbandit = require("diffbandit")
+  local saved_sessions = state_mod.sessions
+  state_mod.sessions = {}
+
+  local session = assert((Session.start({
+    left = source_mod.from_lines({ "one" }, nil, "left"),
+    right = source_mod.from_lines({ "two" }, nil, "right"),
+  }, config, {})))
+  state_mod.register(session)
+
+  assert_eq(type(diffbandit.get_session), "function", "get_session should be a public function")
+  assert_eq(type(diffbandit.get_current_session), "function", "get_current_session should be a public function")
+
+  local snap = diffbandit.get_session()
+  assert_ne(snap, nil, "get_session() should return the current-tab session snapshot")
+  assert_eq(snap.id, session.id, "get_session() snapshot id should match the live session")
+  assert_eq(snap.tabpage, session.tabpage, "get_session() snapshot tabpage should match the live session")
+  assert_eq(snap.kind, "diff", "get_session() snapshot kind should be 'diff'")
+  assert_eq(snap.left_buf, session.left_buf, "get_session() snapshot left_buf should match the live session")
+  assert_eq(snap.right_buf, session.right_buf, "get_session() snapshot right_buf should match the live session")
+
+  local original_left_buf = session.left_buf
+  snap.left_buf = -999
+  snap.id = -1
+  snap.kind = "mutated"
+  assert_eq(session.left_buf, original_left_buf, "mutating the snapshot must not change the live session left_buf")
+  assert_ne(session.id, -1, "mutating the snapshot must not change the live session id")
+
+  local snap2 = diffbandit.get_session()
+  assert_eq(snap2.left_buf, original_left_buf, "a fresh get_session() should return an unmutated copy")
+  assert_eq(snap2.kind, "diff", "a fresh get_session() should keep the original kind")
+
+  local cur = diffbandit.get_current_session()
+  assert_ne(cur, nil, "get_current_session() should return the current session")
+  assert_eq(cur.id, session.id, "get_current_session() should alias get_session()")
+
+  session:close()
+  state_mod.sessions = saved_sessions
+end
+
+-- (4) get_sessions() lists only live, non-disposed hosts, sorted by tabpage.
+do
+  local diffbandit = require("diffbandit")
+  local saved_sessions = state_mod.sessions
+  state_mod.sessions = {}
+
+  local s1 = assert((Session.start({
+    left = source_mod.from_lines({ "a" }, nil, "left"),
+    right = source_mod.from_lines({ "b" }, nil, "right"),
+  }, config, {})))
+  local s2 = assert((Session.start({
+    left = source_mod.from_lines({ "c" }, nil, "left"),
+    right = source_mod.from_lines({ "d" }, nil, "right"),
+  }, config, {})))
+  state_mod.register(s1)
+  state_mod.register(s2)
+
+  assert_eq(type(diffbandit.get_sessions), "function", "get_sessions should be a public function")
+
+  local list = diffbandit.get_sessions()
+  assert_eq(#list, 2, "get_sessions() should list both live sessions")
+  assert_eq(list[1].tabpage < list[2].tabpage, true, "get_sessions() should sort snapshots by tabpage")
+
+  s1:close()
+
+  local list2 = diffbandit.get_sessions()
+  assert_eq(#list2, 1, "get_sessions() should drop a disposed session")
+  assert_eq(list2[1].id, s2.id, "get_sessions() should keep the live session")
+
+  s2:close()
+  state_mod.sessions = saved_sessions
+end
+
+-- (5) goto_queue_file on a queue-backed session emits DiffBanditFileChanged.
+do
+  local diffbandit = require("diffbandit")
+  local saved_sessions = state_mod.sessions
+  state_mod.sessions = {}
+
+  local entries = {
+    { path = "a.txt", old_path = nil },
+    { path = "b.txt", old_path = "a.txt" },
+  }
+  local queue = {
+    kind = "git",
+    index = 1,
+    entries = entries,
+    load = function(i)
+      return {
+        left = source_mod.from_lines({ entries[i].path }, nil, "left"),
+        right = source_mod.from_lines({ entries[i].path }, nil, "right"),
+      }
+    end,
+  }
+
+  events = {}
+  local session = assert((Session.start({
+    left = source_mod.from_lines({ "a.txt" }, nil, "left"),
+    right = source_mod.from_lines({ "a.txt" }, nil, "right"),
+  }, config, { queue = queue, chunk_position = "top" })))
+  state_mod.register(session)
+
+  local ok = session:goto_queue_file(2, "top")
+  assert_eq(ok, true, "goto_queue_file should navigate to the second queue entry")
+
+  local file_ev = find_event("DiffBanditFileChanged")
+  assert_eq(file_ev ~= nil, true, "goto_queue_file should emit DiffBanditFileChanged")
+  assert_eq(file_ev.data.kind, "diff", "DiffBanditFileChanged data.kind should be 'diff'")
+  assert_eq(file_ev.data.path, "b.txt", "DiffBanditFileChanged data.path should be the new file")
+  assert_eq(file_ev.data.old_path, "a.txt", "DiffBanditFileChanged data.old_path should be the previous path")
+  assert_eq(file_ev.data.index, 2, "DiffBanditFileChanged data.index should be the new index")
+  assert_eq(file_ev.data.file_count, 2, "DiffBanditFileChanged data.file_count should be the queue length")
+  assert_eq(file_ev.data.tabpage, session.tabpage, "DiffBanditFileChanged data.tabpage should match the session")
+  assert_eq(file_ev.data.id, session.id, "DiffBanditFileChanged data.id should match the session")
+
+  assert_eq(type(diffbandit.get_session_files), "function", "get_session_files should be a public function")
+  local files_snap = diffbandit.get_session_files(session.tabpage)
+  assert_ne(files_snap, nil, "get_session_files should return a snapshot for a queue-backed session")
+  assert_eq(files_snap.file_index, 2, "get_session_files file_index should track the active file")
+  assert_eq(files_snap.file_count, 2, "get_session_files file_count should be the queue length")
+  assert_eq(files_snap.files[1].path, "a.txt", "get_session_files should list the first entry path")
+  assert_eq(files_snap.files[2].path, "b.txt", "get_session_files should list the second entry path")
+  assert_eq(files_snap.files[2].old_path, "a.txt", "get_session_files should list the second entry old_path")
+
+  session:close()
+  state_mod.sessions = saved_sessions
+end
+
+-- (6) merge and folder hosts emit SessionOpen/Close with their kind.
+do
+  local repo = vim.fn.tempname()
+  vim.fn.mkdir(repo, "p")
+
+  events = {}
+  local merge_session = assert((merge_mod.start({
+    root = repo,
+    path = "merge-events.txt",
+    base_lines = { "base" },
+    local_lines = { "local" },
+    remote_lines = { "remote" },
+    result_lines = { "base" },
+    conflicts = {},
+    non_conflicting = {},
+    local_hunks = {},
+    remote_hunks = {},
+  }, config, {})))
+
+  local merge_open = find_event("DiffBanditSessionOpen")
+  assert_eq(merge_open ~= nil, true, "merge_mod.start should emit DiffBanditSessionOpen")
+  assert_eq(merge_open.data.kind, "merge", "merge DiffBanditSessionOpen data.kind should be 'merge'")
+  assert_eq(merge_open.data.tabpage, merge_session.tabpage, "merge DiffBanditSessionOpen data.tabpage should match")
+  assert_eq(merge_open.data.id, merge_session.id, "merge DiffBanditSessionOpen data.id should match")
+
+  local merge_id = merge_session.id
+  local merge_tab = merge_session.tabpage
+  pcall(vim.api.nvim_set_option_value, "modified", false, { buf = merge_session.result_buf })
+  merge_session:close()
+
+  local merge_close = find_event("DiffBanditSessionClose")
+  assert_eq(merge_close ~= nil, true, "merging close should emit DiffBanditSessionClose")
+  assert_eq(merge_close.data.kind, "merge", "merge DiffBanditSessionClose data.kind should be 'merge'")
+  assert_eq(merge_close.data.id, merge_id, "merge DiffBanditSessionClose data.id should match")
+  assert_eq(merge_close.data.tabpage, merge_tab, "merge DiffBanditSessionClose data.tabpage should match")
+
+  local left_root = vim.fn.tempname()
+  local right_root = vim.fn.tempname()
+  vim.fn.mkdir(left_root, "p")
+  vim.fn.mkdir(right_root, "p")
+  vim.fn.writefile({ "one" }, left_root .. "/a.txt")
+  vim.fn.writefile({ "two" }, right_root .. "/a.txt")
+
+  events = {}
+  local folder_session = assert((folder_mod.start(left_root, right_root, config, {})))
+
+  local folder_open = find_event("DiffBanditSessionOpen")
+  assert_eq(folder_open ~= nil, true, "folder_mod.start should emit DiffBanditSessionOpen")
+  assert_eq(folder_open.data.kind, "folder", "folder DiffBanditSessionOpen data.kind should be 'folder'")
+  assert_eq(folder_open.data.tabpage, folder_session.tabpage, "folder DiffBanditSessionOpen data.tabpage should match")
+  assert_eq(folder_open.data.id, folder_session.id, "folder DiffBanditSessionOpen data.id should match")
+
+  local folder_id = folder_session.id
+  local folder_tab = folder_session.tabpage
+  folder_session:close()
+
+  local folder_close = find_event("DiffBanditSessionClose")
+  assert_eq(folder_close ~= nil, true, "folder close should emit DiffBanditSessionClose")
+  assert_eq(folder_close.data.kind, "folder", "folder DiffBanditSessionClose data.kind should be 'folder'")
+  assert_eq(folder_close.data.id, folder_id, "folder DiffBanditSessionClose data.id should match")
+  assert_eq(folder_close.data.tabpage, folder_tab, "folder DiffBanditSessionClose data.tabpage should match")
+end
