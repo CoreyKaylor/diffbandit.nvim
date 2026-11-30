@@ -1051,6 +1051,7 @@ diffbandit.get_session(tabpage)        -- that tab
 diffbandit.get_current_session()       -- alias for get_session()
 diffbandit.get_sessions()              -- all live sessions, sorted by tabpage
 diffbandit.get_session_files()         -- { file_index, file_count, files }, or nil
+diffbandit.goto_file(tabpage, path)    -- jump the queue to the entry matching path
 ```
 
 Hunk actions are also exposed as Lua functions:
@@ -1083,14 +1084,15 @@ vim.api.nvim_create_autocmd("User", {
 
 | Event | When | `data` |
 |-------|------|--------|
-| `DiffBanditSessionOpen` | a diff / merge / folder session opens | curated snapshot: `{ id, tabpage, kind, vcs, left_buf, right_buf, left_path, right_path, left_editable, right_editable, local_buf, remote_buf, result_buf, path, title, left_root, right_root, file_index, file_count, files }` |
+| `DiffBanditSessionOpen` | a diff / merge / folder session opens | curated snapshot: `{ id, tabpage, kind, vcs, git_root, left_buf, right_buf, left_path, right_path, left_relpath, right_relpath, left_editable, right_editable, local_buf, remote_buf, result_buf, path, title, left_root, right_root, file_index, file_count, files }` |
 | `DiffBanditSessionClose` | a session disposes | `{ tabpage, id, kind }` |
 | `DiffBanditFileChanged` | the active file changes in a queue-backed diff session | `{ tabpage, id, kind = "diff", path, old_path, index, file_count }` |
 
 `kind` is `"diff"`, `"merge"`, or `"folder"`; `vcs` is the queue's backend
-(`"git"` / `"jj"`) or `nil`. `DiffBanditSessionClose` fires exactly once per
-session. The snapshot getters return fresh copies, never a live reference to
-internal session state.
+(`"git"` / `"jj"`) or `nil`. `git_root` is the repository root and
+`left_relpath`/`right_relpath` are the git-relative paths (nil for non-git
+sources). `DiffBanditSessionClose` fires exactly once per session. The snapshot
+getters return fresh copies, never a live reference to internal session state.
 
 ## Testing
 

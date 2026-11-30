@@ -907,6 +907,7 @@ LUA API                                              *diffbandit-lua-api*
   diffbandit.get_current_session()          -- alias for get_session()
   diffbandit.get_sessions()                 -- all live sessions, by tabpage
   diffbandit.get_session_files()            -- { file_index, file_count, files }
+  diffbandit.goto_file(tabpage, path)       -- jump the queue to the matching entry
 <
                                                 *diffbandit-editable-left*
 In a two-file view (|diffbandit-lua-api| `files()`) the right pane is the real
@@ -952,10 +953,13 @@ DiffBanditSessionOpen
     tabpage         tabpage the session lives in
     kind            "diff" | "merge" | "folder"
     vcs             "git" | "jj" | nil (queue backend, when a queue exists)
+    git_root        repository root (queue-backed or merge)
     left_buf        left pane buffer (diff, folder)
     right_buf       right pane buffer (diff, folder)
-    left_path       left file path (diff)
-    right_path      right file path (diff)
+    left_path       left file path, absolute (diff)
+    right_path      right file path, absolute (diff)
+    left_relpath    left file path, git-relative (diff)
+    right_relpath   right file path, git-relative (diff)
     left_editable   left pane editable (diff)
     right_editable  right pane editable (diff)
     local_buf       "local" side buffer (merge)
@@ -985,7 +989,8 @@ DiffBanditFileChanged
 Read the current state with the |diffbandit-lua-api| getters `get_session()`,
 `get_current_session()`, `get_sessions()`, and `get_session_files()`. Each
 returns a fresh, curated snapshot (never a live reference to internal session
-state), so a consumer may mutate the result freely.
+state), so a consumer may mutate the result freely. `goto_file(tabpage, path)`
+jumps a queue-backed session to the entry whose `path` or `old_path` matches.
 
 ==============================================================================
 TESTING                                              *diffbandit-testing*
