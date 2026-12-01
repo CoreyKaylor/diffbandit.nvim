@@ -907,7 +907,8 @@ LUA API                                              *diffbandit-lua-api*
   diffbandit.get_current_session()          -- alias for get_session()
   diffbandit.get_sessions()                 -- all live sessions, by tabpage
   diffbandit.get_session_files()            -- { file_index, file_count, files }
-  diffbandit.goto_file(tabpage, path)       -- jump the queue to the matching entry
+  diffbandit.goto_file(path)                -- current-tab queue: jump to the entry
+  diffbandit.goto_file(tabpage, path)       -- that tab
 <
                                                 *diffbandit-editable-left*
 In a two-file view (|diffbandit-lua-api| `files()`) the right pane is the real
@@ -989,8 +990,9 @@ DiffBanditFileChanged
 Read the current state with the |diffbandit-lua-api| getters `get_session()`,
 `get_current_session()`, `get_sessions()`, and `get_session_files()`. Each
 returns a fresh, curated snapshot (never a live reference to internal session
-state), so a consumer may mutate the result freely. `goto_file(tabpage, path)`
-jumps a queue-backed session to the entry whose `path` or `old_path` matches.
+state), so a consumer may mutate the result freely. `goto_file(path)` (or
+`goto_file(tabpage, path)`) jumps a queue-backed session to the entry whose
+`path` or `old_path` matches.
 
 ==============================================================================
 TESTING                                              *diffbandit-testing*

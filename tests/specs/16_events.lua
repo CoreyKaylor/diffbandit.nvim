@@ -1,10 +1,9 @@
--- Suite: public session events + snapshot getters (planned integration surface).
+-- Suite: public session events + snapshot getters (integration surface).
 --
--- The User autocmds (DiffBanditSessionOpen / DiffBanditSessionClose /
+-- Covers the User autocmds (DiffBanditSessionOpen / DiffBanditSessionClose /
 -- DiffBanditFileChanged) and the snapshot getters (get_session,
--- get_current_session, get_sessions, get_session_files) on require("diffbandit")
--- are not implemented yet. These suites document their contract and fail until
--- they land. See PLAN-integration-surface.md.
+-- get_current_session, get_sessions, get_session_files, goto_file) on
+-- require("diffbandit").
 
 local events = {}
 local group = vim.api.nvim_create_augroup("DiffBanditEventTest", { clear = true })
@@ -314,6 +313,10 @@ do
 
   assert_eq(diffbandit.goto_file(session.tabpage, "missing.txt"), false, "goto_file should be false for an unknown path")
 
+  -- Single-argument form defaults to the current tab's session.
+  assert_eq(diffbandit.goto_file("a.txt"), true, "goto_file(path) should use the current tab's session")
+  assert_eq(session.file_queue_index, 1, "goto_file(path) should advance to the matched entry")
+
   session:close()
   state_mod.sessions = saved_sessions
 end
@@ -347,4 +350,60 @@ do
 
   session:close()
   state_mod.sessions = saved_sessions
+end
+
+-- (9) the merge→diff handoff emits DiffBanditSessionOpen for the new diff
+-- session and DiffBanditSessionClose for the merge it replaces.
+do
+  local repo = vim.fn.tempname()
+  vim.fn.mkdir(repo, "p")
+
+  local entries = {
+    { path = "a.txt", status = "M" },
+    { path = "b.txt", status = "M" },
+  }
+  local queue = {
+    kind = "git",
+    vcs = "git",
+    root = repo,
+    index = 1,
+    entries = entries,
+    load = function(i)
+      return {
+        left = source_mod.from_lines({ entries[i].path }, nil, "left"),
+        right = source_mod.from_lines({ entries[i].path }, nil, "right"),
+      }
+    end,
+  }
+
+  local merge_session = assert((merge_mod.start({
+    root = repo,
+    path = "a.txt",
+    base_lines = { "base" },
+    local_lines = { "local" },
+    remote_lines = { "remote" },
+    result_lines = { "base" },
+    conflicts = {},
+    non_conflicting = {},
+    local_hunks = {},
+    remote_hunks = {},
+  }, config, { queue = queue, queue_index = 1 })))
+
+  events = {}
+  local ok = merge_session:goto_queue_file(2, "top")
+  assert_eq(ok, true, "merge→diff handoff should navigate to the queue entry")
+
+  local open_ev = find_event("DiffBanditSessionOpen")
+  assert_eq(open_ev ~= nil, true, "merge→diff handoff should emit DiffBanditSessionOpen")
+  assert_eq(open_ev.data.kind, "diff", "handoff DiffBanditSessionOpen data.kind should be 'diff'")
+  assert_eq(open_ev.data.file_index, 2, "handoff DiffBanditSessionOpen data.file_index should be the target index")
+
+  local close_ev = find_event("DiffBanditSessionClose")
+  assert_eq(close_ev ~= nil, true, "merge→diff handoff should emit DiffBanditSessionClose for the merge")
+  assert_eq(close_ev.data.kind, "merge", "handoff DiffBanditSessionClose data.kind should be 'merge'")
+
+  local new_session = state_mod.sessions[vim.api.nvim_get_current_tabpage()]
+  if new_session and not new_session.disposed then
+    new_session:close()
+  end
 end

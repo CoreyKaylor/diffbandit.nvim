@@ -1051,7 +1051,8 @@ diffbandit.get_session(tabpage)        -- that tab
 diffbandit.get_current_session()       -- alias for get_session()
 diffbandit.get_sessions()              -- all live sessions, sorted by tabpage
 diffbandit.get_session_files()         -- { file_index, file_count, files }, or nil
-diffbandit.goto_file(tabpage, path)    -- jump the queue to the entry matching path
+diffbandit.goto_file(path)             -- current-tab queue: jump to the matching entry
+diffbandit.goto_file(tabpage, path)    -- that tab
 ```
 
 Hunk actions are also exposed as Lua functions:

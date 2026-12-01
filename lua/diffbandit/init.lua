@@ -244,7 +244,13 @@ end
 
 -- Jump the queue-backed session in `tabpage` (default: current tab) to the
 -- entry whose path or old_path matches `path`. Returns true on success.
+-- Called with a single argument, that argument is the path and the current
+-- tab's session is used (matching the other getters' optional tabpage).
 function M.goto_file(tabpage, path)
+  if path == nil then
+    path = tabpage
+    tabpage = nil
+  end
   local session = live_session(tabpage)
   local queue = session and session.file_queue
   if not queue then
