@@ -1069,10 +1069,9 @@ diffbandit.undo()
 
 ### Integration events
 
-DiffBandit emits `User` autocmds so other plugins (such as review.nvim) can
-react to session lifecycle changes without reaching into private state. Every
-event carries a documented, function-free `data` table and fires synchronously
-once internal state is consistent.
+DiffBandit emits `User` autocmds so other plugins can react to session lifecycle 
+changes without reaching into private state. Every event carries a documented, 
+function-free `data` table and fires synchronously once internal state is consistent.
 
 ```lua
 vim.api.nvim_create_autocmd("User", {
@@ -1082,18 +1081,6 @@ vim.api.nvim_create_autocmd("User", {
   end,
 })
 ```
-
-| Event | When | `data` |
-|-------|------|--------|
-| `DiffBanditSessionOpen` | a diff / merge / folder session opens | curated snapshot: `{ id, tabpage, kind, vcs, git_root, left_buf, right_buf, left_path, right_path, left_relpath, right_relpath, left_editable, right_editable, local_buf, remote_buf, result_buf, path, title, left_root, right_root, file_index, file_count, files }` |
-| `DiffBanditSessionClose` | a session disposes | `{ tabpage, id, kind }` |
-| `DiffBanditFileChanged` | the active file changes in a queue-backed diff session | `{ tabpage, id, kind = "diff", path, old_path, index, file_count }` |
-
-`kind` is `"diff"`, `"merge"`, or `"folder"`; `vcs` is the queue's backend
-(`"git"` / `"jj"`) or `nil`. `git_root` is the repository root and
-`left_relpath`/`right_relpath` are the git-relative paths (nil for non-git
-sources). `DiffBanditSessionClose` fires exactly once per session. The snapshot
-getters return fresh copies, never a live reference to internal session state.
 
 ## Testing
 
