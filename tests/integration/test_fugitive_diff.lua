@@ -817,7 +817,11 @@ T["-L lists mix commits and files"] = function()
   child:cmd("Gclog -L1,2:b.txt")
   state.wait_until(function() return child:lua("return vim.fn.getqflist({ size = 0 }).size") == 4 end, 5000)
   child:cmd("cc 2")
-  local s = wait_for(function(v) return v.target == sha(repo, "HEAD") and v.path == "b.txt" end, "file entry")
+  -- The queue can switch before the panes get their buffers back from the
+  -- quickfix jump; wait for both, as after :Gclog above.
+  local s = wait_for(function(v)
+    return v.target == sha(repo, "HEAD") and v.path == "b.txt" and v.left_shows_own and v.right_shows_own
+  end, "file entry")
   panes_intact(s, "file entry")
   child:cmd("cc 3")
   s = wait_for(function(v) return v.review_hash == sha(repo, "HEAD~1") end, "commit entry")
