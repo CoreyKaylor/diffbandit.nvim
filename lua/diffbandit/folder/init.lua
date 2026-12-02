@@ -1255,12 +1255,12 @@ function Folder:dispose()
   end
   self.disposed = true
   self.compare_generation = self.compare_generation + 1
-  events.emit("DiffBanditSessionClose", events.close_data(self))
   state.unregister(self.tabpage)
   if self.autocmd_group then
     pcall(vim.api.nvim_del_augroup_by_id, self.autocmd_group)
     self.autocmd_group = nil
   end
+  events.emit("DiffBanditSessionClose", events.close_data(self))
 end
 
 function Folder:close()

@@ -2916,7 +2916,6 @@ function Merge:close(from_autocmd)
   panel_mod.save_draft(self)
   local result_status = self:result_status()
   self.disposed = true
-  events.emit("DiffBanditSessionClose", events.close_data(self))
   kitty.detach(self)
   self:clear_keymaps()
   if self.augroup then
@@ -2978,6 +2977,7 @@ function Merge:close(from_autocmd)
       pcall(vim.api.nvim_buf_delete, buf, { force = true })
     end
   end
+  events.emit("DiffBanditSessionClose", events.close_data(self))
 end
 
 return Merge

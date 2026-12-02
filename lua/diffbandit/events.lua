@@ -7,6 +7,8 @@
 -- The snapshot is always a freshly built, function-free table: integrators
 -- mutate it freely without touching live host state (no live references, no
 -- full deepcopy of the host with its metatables and namespaces).
+local document = require("diffbandit.util.document")
+
 local M = {}
 
 function M.emit(event_name, data)
@@ -29,9 +31,11 @@ function M.files_data(host)
   if not queue then
     return nil
   end
+  local entries = queue.entries or {}
+  local index = host.file_queue_index or queue.index
   return {
-    file_index = host.file_queue_index or queue.index,
-    file_count = #(queue.entries or {}),
+    file_index = (index and entries[index] ~= nil) and index or nil,
+    file_count = #entries,
     files = file_entries(queue),
   }
 end
@@ -54,8 +58,8 @@ function M.snapshot(host)
     has_right = host.right_buf ~= nil,
     is_left_editable = host.left ~= nil and host.left.editable ~= nil,
     is_right_editable = host.right ~= nil and host.right.editable ~= nil,
-    left_path = host.left and host.left.path,
-    right_path = host.right and host.right.path,
+    left_path = host.left and document.normalize_path(host.left.path) or nil,
+    right_path = host.right and document.normalize_path(host.right.path) or nil,
     left_relpath = host.left and host.left.git_relpath or nil,
     right_relpath = host.right and host.right.git_relpath or nil,
     -- merge
@@ -64,7 +68,7 @@ function M.snapshot(host)
     result_buf = host.result_buf,
     path = host.path,
     -- folder
-    title = host.title,
+    title = host.kind == "folder" and host.title or nil,
     left_root = host.left_root,
     right_root = host.right_root,
     -- file queue (when present)

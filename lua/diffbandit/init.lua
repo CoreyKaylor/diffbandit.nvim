@@ -233,13 +233,16 @@ end
 -- tab's session is used (matching the other getters' optional tabpage).
 -- The path may be git-relative or absolute (normalized against the queue root).
 function M.goto_file(tabpage, path)
-  if path == nil then
+  if type(tabpage) == "string" and path == nil then
     path = tabpage
     tabpage = nil
   end
+  if type(path) ~= "string" or path == "" then
+    return false
+  end
   local session = live_session(tabpage)
   local queue = session and session.file_queue
-  if not queue or path == nil then
+  if not queue then
     return false
   end
   local relative = queue.root and git_mod.relpath(queue.root, path) or nil
@@ -247,6 +250,9 @@ function M.goto_file(tabpage, path)
   for i, entry in ipairs(queue.entries or {}) do
     for _, candidate in ipairs(candidates) do
       if entry.path == candidate or entry.old_path == candidate then
+        if (entry.status == "U" or entry.kind == "unmerged") and type(session.open_merge_file) == "function" then
+          return session:open_merge_file(i, {})
+        end
         return session:goto_queue_file(i, "top")
       end
     end
