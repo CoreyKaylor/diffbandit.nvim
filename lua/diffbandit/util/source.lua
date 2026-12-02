@@ -73,7 +73,9 @@ local function from_hex_file(path, label, text, config)
   }
 end
 
-function M.from_file(path, label, config)
+-- encoding: the 'fileencoding' the text is stored in; it is converted to
+-- UTF-8 like nvim does when it reads the file into a buffer.
+function M.from_file(path, label, config, encoding)
   local raw, raw_err = read_file_raw(path)
   if not raw then
     return nil, raw_err
@@ -93,7 +95,19 @@ function M.from_file(path, label, config)
     }
   end
 
+  if encoding and encoding ~= "" and encoding ~= "utf-8" then
+    raw = vim.iconv(raw, encoding, "utf-8") or raw
+  end
   return M.from_text(raw, path, label), nil
+end
+
+-- The file as stored on disk; a file not written yet reads as empty.
+function M.from_disk(path, label, config, encoding)
+  local uv = vim.uv or vim.loop
+  if not uv.fs_stat(path) then
+    return M.from_lines({}, path, label, { missing_on_disk = true }), nil
+  end
+  return M.from_file(path, label, config, encoding)
 end
 
 function M.from_buffer(bufnr, label)

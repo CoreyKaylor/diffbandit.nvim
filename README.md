@@ -93,7 +93,8 @@ With `lazy.nvim`:
     "CoreyKaylor/diffbandit.nvim",
     cmd = {
         "DiffBandit",
-        "DiffBanditBuffers",
+                "DiffBanditBuffers",
+        "DiffBanditOrig",
         "DiffBanditFolderDiff",
         "DiffBanditGit",
         "DiffBanditGitCurrent",
@@ -166,6 +167,14 @@ Compare two loaded buffers by buffer number:
 
 ```vim
 :DiffBanditBuffers 3 7
+```
+
+Compare the current buffer, unsaved edits included, with the file on disk
+(like `:DiffOrig`; no version control needed). The disk side is read again
+whenever the buffer is written, so `:w` empties the diff:
+
+```vim
+:DiffBanditOrig
 ```
 
 Compare two folders recursively:
@@ -1018,6 +1027,7 @@ diffbandit.setup({})
 diffbandit.files("left.txt", "right.txt")
 diffbandit.files("source.txt", "live.txt", { editable_left = true }) -- opt-in two-way file editing
 diffbandit.buffers(left_bufnr, right_bufnr)
+diffbandit.orig(bufnr)                     -- buffer vs. the file on disk (0 = current)
 diffbandit.folder_diff("left-dir", "right-dir")
 diffbandit.git({ mode = "all" })
 diffbandit.git_file(nil, { mode = "all" })

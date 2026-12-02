@@ -257,6 +257,57 @@ function M.buffers(bufnr_a, bufnr_b, opts)
   return start_session(left_source, right_source, opts)
 end
 
+-- The buffer against the file it was read from: what :w would change. The
+-- disk side is read again whenever the buffer is written or re-read.
+function M.orig(bufnr, opts)
+  opts = opts or {}
+  if bufnr == nil or bufnr == 0 then
+    bufnr = vim.api.nvim_get_current_buf()
+  end
+  if not vim.api.nvim_buf_is_valid(bufnr) then
+    return nil, "invalid buffer"
+  end
+  local name = vim.api.nvim_buf_get_name(bufnr)
+  if name == "" or vim.bo[bufnr].buftype ~= "" then
+    return nil, "the buffer is not a file"
+  end
+  local config = state.get_config()
+  local path = document.normalize_path(name) or name
+  local display = vim.fn.fnamemodify(path, ":~:.")
+
+  local right = document.source_from_buffer(bufnr, opts.right_label or (display .. " (buffer)"), {
+    ref_label = "buffer",
+    display_path = display,
+  })
+  right.editable = {
+    target = "file",
+    bufnr = bufnr,
+    path = path,
+    disk_snapshot = document.disk_text(path),
+  }
+
+  local function read_disk()
+    local encoding = vim.api.nvim_buf_is_valid(bufnr) and vim.bo[bufnr].fileencoding or nil
+    local left, err = source_mod.from_disk(path, opts.left_label or (display .. " (disk)"), config, encoding)
+    if not left then
+      return nil, err
+    end
+    left.ref_label = left.missing_on_disk and "not on disk" or "disk"
+    left.display_path = display
+    if not (left.binary_hex or left.binary_hidden) then
+      left.filetype = right.filetype
+    end
+    left.reload = read_disk
+    return left
+  end
+
+  local left, left_err = read_disk()
+  if not left then
+    return nil, left_err
+  end
+  return start_session(left, right, opts)
+end
+
 function M.git(opts)
   opts = opts or {}
   local config = state.get_config()

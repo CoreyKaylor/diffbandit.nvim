@@ -46,6 +46,7 @@ local specs = {
   "32_document_cache.lua",
   "34_open_file.lua",
   "35_render_recovery.lua",
+  "36_orig.lua",
   "40_oracle.lua",
   "45_kitty.lua",
   "46_kitty_tmux.lua",

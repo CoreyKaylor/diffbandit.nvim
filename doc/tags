@@ -17,6 +17,7 @@
 :DiffBanditGitMenu	diffbandit.txt	/*:DiffBanditGitMenu*
 :DiffBanditLaunch	diffbandit.txt	/*:DiffBanditLaunch*
 :DiffBanditMerge	diffbandit.txt	/*:DiffBanditMerge*
+:DiffBanditOrig	diffbandit.txt	/*:DiffBanditOrig*
 :DiffBanditStageHunk	diffbandit.txt	/*:DiffBanditStageHunk*
 :DiffBanditToggleStageHunk	diffbandit.txt	/*:DiffBanditToggleStageHunk*
 :DiffBanditUndo	diffbandit.txt	/*:DiffBanditUndo*

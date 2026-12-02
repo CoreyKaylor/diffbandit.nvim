@@ -146,6 +146,23 @@ end, {
   desc = "Open DiffBandit diff view for two buffers",
 })
 
+vim.api.nvim_create_user_command("DiffBanditOrig", function(opts)
+  local bufnr = 0
+  if opts.fargs[1] then
+    -- A number names the buffer; bufnr("3") would match names containing 3.
+    bufnr = tonumber(opts.fargs[1]) or vim.fn.bufnr(opts.fargs[1])
+    if bufnr < 0 or not vim.api.nvim_buf_is_valid(bufnr) then
+      nvim.notify_error("no buffer matches " .. opts.fargs[1], "DiffBanditOrig")
+      return
+    end
+  end
+  report(diffbandit.orig(bufnr))
+end, {
+  nargs = "?",
+  complete = "buffer",
+  desc = "Compare a buffer with the file on disk",
+})
+
 vim.api.nvim_create_user_command("DiffBanditGit", function(opts)
   local git_opts = parse_git_args(opts.fargs, {})
   report(diffbandit.git(git_opts))

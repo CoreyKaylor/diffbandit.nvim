@@ -650,6 +650,8 @@ function Session:setup_autocmds()
           end
 
           document.update_disk_snapshot(self[side] and self[side].editable)
+          -- A side showing the file on disk (:DiffBanditOrig) is stale now.
+          self.reload_disk_sources = true
           self:request_editable_side_refresh(side)
         end,
       })
@@ -666,6 +668,7 @@ function Session:setup_autocmds()
           end
           document.update_disk_snapshot(editable)
           editable.eol_changes = nil
+          self.reload_disk_sources = true
           self:refresh_editable_side(side)
         end,
       })
@@ -981,7 +984,17 @@ function Session:refresh_editable_side(side)
   ui.cancel_schedule_once(self, "editable_" .. side .. "_refresh_scheduled")
   document.sync_eol_state(source.editable, self[side .. "_buf"])
   document.refresh_source_from_editable(source)
-  self:replace_sources({ left = self.left, right = self.right }, {
+  local sources = { left = self.left, right = self.right }
+  if self.reload_disk_sources then
+    self.reload_disk_sources = nil
+    for _, other in ipairs({ "left", "right" }) do
+      local current = sources[other]
+      if current.reload and not current.editable then
+        sources[other] = current.reload() or current
+      end
+    end
+  end
+  self:replace_sources(sources, {
     preserve_view = true,
     chunk_position = "preserve",
     preferred_chunk = self.current_chunk,

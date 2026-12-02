@@ -53,7 +53,8 @@ With lazy.nvim:
     "CoreyKaylor/diffbandit.nvim",
     cmd = {
         "DiffBandit",
-        "DiffBanditBuffers",
+                "DiffBanditBuffers",
+        "DiffBanditOrig",
         "DiffBanditFolderDiff",
         "DiffBanditGit",
         "DiffBanditGitCurrent",
@@ -91,6 +92,14 @@ COMMANDS                                            *diffbandit-commands*
                                                  *:DiffBanditBuffers*
 :DiffBanditBuffers {left-bufnr} {right-bufnr}
         Open a DiffBandit view comparing two loaded buffers.
+
+                                                    *:DiffBanditOrig*
+:DiffBanditOrig [buffer]
+        Compare a buffer, unsaved edits included, with the file on disk, like
+        |:DiffOrig|. Defaults to the current buffer. The right pane is the
+        buffer itself; the left is the file as stored, read again whenever
+        the buffer is written or re-read, so |:w| empties the diff. A file
+        that was never written compares against nothing.
 
                                              *:DiffBanditFolderDiff*
 :DiffBanditFolderDiff {left-folder} {right-folder}
@@ -874,6 +883,7 @@ LUA API                                              *diffbandit-lua-api*
   diffbandit.setup({})
   diffbandit.files("left.txt", "right.txt")
   diffbandit.buffers(left_bufnr, right_bufnr)
+  diffbandit.orig(bufnr)                  -- buffer vs. file on disk
   diffbandit.folder_diff("left-dir", "right-dir")
   diffbandit.git({ mode = "all" })
   diffbandit.git_file(nil, { mode = "all" })

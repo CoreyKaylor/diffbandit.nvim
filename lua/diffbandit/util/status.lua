@@ -34,12 +34,15 @@ local function source_path(source)
   if not source then
     return ""
   end
-  return source.git_relpath or source.label or source.path or ""
+  return source.git_relpath or source.display_path or source.label or source.path or ""
 end
 
 local function source_ref(source)
   if not source then
     return "source"
+  end
+  if source.ref_label then
+    return source.ref_label
   end
   if source.git_state == "untracked" then
     return "not tracked"
