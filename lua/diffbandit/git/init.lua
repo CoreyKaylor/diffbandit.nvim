@@ -854,6 +854,7 @@ function M.queue(opts, config)
 
   local queue = {
     kind = "git",
+    vcs = "git",
     root = root,
     opts = normalized,
     entries = entries,

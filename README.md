@@ -1048,7 +1048,6 @@ if diffbandit.is_running({ any = true, panel = true }) then end
 -- Session snapshot getters (fresh, curated copies; never live state).
 diffbandit.get_session()               -- current-tab snapshot, or nil
 diffbandit.get_session(tabpage)        -- that tab
-diffbandit.get_current_session()       -- alias for get_session()
 diffbandit.get_sessions()              -- all live sessions, sorted by tabpage
 diffbandit.get_session_files()         -- { file_index, file_count, files }, or nil
 diffbandit.goto_file(path)             -- current-tab queue: jump to the matching entry
@@ -1067,20 +1066,17 @@ diffbandit.apply_right_hunk()
 diffbandit.undo()
 ```
 
-### Integration events
+### Events
 
-DiffBandit emits `User` autocmds so other plugins can react to session lifecycle 
-changes without reaching into private state. Every event carries a documented, 
-function-free `data` table and fires synchronously once internal state is consistent.
+DiffBandit emits `User` autocmds that other plugins can react to:
 
-```lua
-vim.api.nvim_create_autocmd("User", {
-  pattern = "DiffBandit*",
-  callback = function(args)
-    local event, data = args.match, args.data
-  end,
-})
-```
+- `DiffBanditSessionOpen` — a diff, merge, or folder session opened
+- `DiffBanditSessionClose` — a session closed
+- `DiffBanditFileChanged` — the active file changed in a queue-backed session
+- `DiffBanditQueueChanged` — the file queue changed
+
+Each event carries a documented `data` table. See `:help diffbandit-events`
+for the full reference and a subscription example.
 
 ## Testing
 

@@ -1,8 +1,8 @@
 -- Suite: public session events + snapshot getters (integration surface).
 --
 -- Covers the User autocmds (DiffBanditSessionOpen / DiffBanditSessionClose /
--- DiffBanditFileChanged) and the snapshot getters (get_session,
--- get_current_session, get_sessions, get_session_files, goto_file) on
+-- DiffBanditFileChanged / DiffBanditQueueChanged) and the snapshot getters
+-- (get_session, get_sessions, get_session_files, goto_file) on
 -- require("diffbandit").
 
 local events = {}
@@ -44,6 +44,10 @@ do
   assert_eq(open_ev.data.id, session.id, "DiffBanditSessionOpen data.id should match the session id")
   assert_eq(open_ev.data.left_buf, session.left_buf, "DiffBanditSessionOpen data.left_buf should match the left buffer")
   assert_eq(open_ev.data.right_buf, session.right_buf, "DiffBanditSessionOpen data.right_buf should match the right buffer")
+  assert_eq(open_ev.data.has_left, true, "DiffBanditSessionOpen data.has_left should be true for a diff session")
+  assert_eq(open_ev.data.has_right, true, "DiffBanditSessionOpen data.has_right should be true for a diff session")
+  assert_eq(open_ev.data.is_left_editable, false, "DiffBanditSessionOpen data.is_left_editable should be false for a read-only left pane")
+  assert_eq(open_ev.data.is_right_editable, true, "DiffBanditSessionOpen data.is_right_editable should be true for the editable right buffer")
 
   -- The open event fires after registration, so get_session() already sees it.
   assert_ne(diffbandit.get_session(session.tabpage), nil, "open event should fire after the session is registered")
@@ -77,7 +81,7 @@ do
   assert_eq(close_evs[1].data.tabpage, tabpage, "DiffBanditSessionClose data.tabpage should match the closed session")
 end
 
--- (3) get_session() returns a curated copy; get_current_session() aliases it.
+-- (3) get_session() returns a curated copy.
 do
   local diffbandit = require("diffbandit")
   local saved_sessions = state_mod.sessions
@@ -90,7 +94,6 @@ do
   state_mod.register(session)
 
   assert_eq(type(diffbandit.get_session), "function", "get_session should be a public function")
-  assert_eq(type(diffbandit.get_current_session), "function", "get_current_session should be a public function")
 
   local snap = diffbandit.get_session()
   assert_ne(snap, nil, "get_session() should return the current-tab session snapshot")
@@ -110,10 +113,6 @@ do
   local snap2 = diffbandit.get_session()
   assert_eq(snap2.left_buf, original_left_buf, "a fresh get_session() should return an unmutated copy")
   assert_eq(snap2.kind, "diff", "a fresh get_session() should keep the original kind")
-
-  local cur = diffbandit.get_current_session()
-  assert_ne(cur, nil, "get_current_session() should return the current session")
-  assert_eq(cur.id, session.id, "get_current_session() should alias get_session()")
 
   session:close()
   state_mod.sessions = saved_sessions
@@ -189,7 +188,7 @@ do
   assert_eq(file_ev.data.kind, "diff", "DiffBanditFileChanged data.kind should be 'diff'")
   assert_eq(file_ev.data.path, "b.txt", "DiffBanditFileChanged data.path should be the new file")
   assert_eq(file_ev.data.old_path, "a.txt", "DiffBanditFileChanged data.old_path should be the previous path")
-  assert_eq(file_ev.data.index, 2, "DiffBanditFileChanged data.index should be the new index")
+  assert_eq(file_ev.data.file_index, 2, "DiffBanditFileChanged data.file_index should be the new index")
   assert_eq(file_ev.data.file_count, 2, "DiffBanditFileChanged data.file_count should be the queue length")
   assert_eq(file_ev.data.tabpage, session.tabpage, "DiffBanditFileChanged data.tabpage should match the session")
   assert_eq(file_ev.data.id, session.id, "DiffBanditFileChanged data.id should match the session")
@@ -202,6 +201,18 @@ do
   assert_eq(files_snap.files[1].path, "a.txt", "get_session_files should list the first entry path")
   assert_eq(files_snap.files[2].path, "b.txt", "get_session_files should list the second entry path")
   assert_eq(files_snap.files[2].old_path, "a.txt", "get_session_files should list the second entry old_path")
+
+  -- Reloading the entry already on screen is not a file change.
+  events = {}
+  assert_eq(session:goto_queue_file(2, "top"), true, "goto_queue_file should reload the same entry")
+  assert_eq(find_event("DiffBanditFileChanged"), nil, "reloading the same entry should not emit DiffBanditFileChanged")
+
+  -- Navigating back is.
+  events = {}
+  assert_eq(session:goto_queue_file(1, "top"), true, "goto_queue_file should navigate back to the first entry")
+  local back_ev = find_event("DiffBanditFileChanged")
+  assert_eq(back_ev ~= nil, true, "navigating back should emit DiffBanditFileChanged")
+  assert_eq(back_ev.data.path, "a.txt", "DiffBanditFileChanged data.path should be the new file")
 
   session:close()
   state_mod.sessions = saved_sessions
@@ -282,7 +293,7 @@ do
   }
   local queue = {
     kind = "git",
-    vcs = "git",
+    root = "/repo",
     index = 1,
     entries = entries,
     load = function(i)
@@ -313,6 +324,10 @@ do
 
   assert_eq(diffbandit.goto_file(session.tabpage, "missing.txt"), false, "goto_file should be false for an unknown path")
 
+  -- An absolute path is normalized against the queue root before matching.
+  assert_eq(diffbandit.goto_file(session.tabpage, "/repo/b.txt"), true, "goto_file should match an absolute path")
+  assert_eq(session.file_queue_index, 2, "goto_file(absolute) should advance to the matched entry")
+
   -- Single-argument form defaults to the current tab's session.
   assert_eq(diffbandit.goto_file("a.txt"), true, "goto_file(path) should use the current tab's session")
   assert_eq(session.file_queue_index, 1, "goto_file(path) should advance to the matched entry")
@@ -333,7 +348,6 @@ do
   right.git_relpath = "src/a.txt"
   local queue = {
     kind = "git",
-    vcs = "git",
     root = "/repo",
     entries = { { path = "src/a.txt" } },
   }
@@ -364,7 +378,6 @@ do
   }
   local queue = {
     kind = "git",
-    vcs = "git",
     root = repo,
     index = 1,
     entries = entries,
@@ -406,4 +419,113 @@ do
   if new_session and not new_session.disposed then
     new_session:close()
   end
+end
+
+-- (10) a queue built by the git backend reports vcs = "git".
+do
+  local diffbandit = require("diffbandit")
+  local saved_sessions = state_mod.sessions
+  state_mod.sessions = {}
+
+  local repo = vim.fn.tempname()
+  vim.fn.mkdir(repo, "p")
+  local function git(args)
+    local res = vim.system({ "git", "-C", repo, unpack(args) }, { text = true }):wait()
+    assert_eq(res.code, 0, "git " .. table.concat(args, " ") .. " failed: " .. tostring(res.stderr))
+  end
+  git({ "init" })
+  vim.fn.writefile({ "staged line" }, repo .. "/staged.txt")
+  git({ "add", "staged.txt" })
+
+  local queue, err = require("diffbandit.vcs").queue({ root = repo, mode = "staged" }, config)
+  assert_ne(queue, nil, "git backend should build a staged queue: " .. tostring(err))
+  assert_eq(queue.vcs, "git", "the git backend should set vcs = 'git'")
+
+  local session = assert((Session.start({
+    left = source_mod.from_lines({ "left" }, nil, "left"),
+    right = source_mod.from_lines({ "right" }, nil, "right"),
+  }, config, { queue = queue })))
+  state_mod.register(session)
+
+  local snap = diffbandit.get_session(session.tabpage)
+  assert_eq(snap.vcs, "git", "snapshot vcs should be 'git' for a queue built by the git backend")
+
+  session:close()
+  state_mod.sessions = saved_sessions
+end
+
+-- (11) refresh_git_queue emits DiffBanditQueueChanged; an emptied queue emits
+-- DiffBanditFileChanged with path = nil.
+do
+  local saved_sessions = state_mod.sessions
+  state_mod.sessions = {}
+
+  local entries = {
+    { path = "a.txt", status = "M" },
+    { path = "b.txt", status = "M" },
+  }
+  local queue = {
+    kind = "git",
+    root = "/repo",
+    index = 1,
+    entries = entries,
+    load = function(i)
+      return {
+        left = source_mod.from_lines({ entries[i].path }, nil, "left"),
+        right = source_mod.from_lines({ entries[i].path }, nil, "right"),
+      }
+    end,
+  }
+
+  local session = assert((Session.start({
+    left = source_mod.from_lines({ "a.txt" }, nil, "left"),
+    right = source_mod.from_lines({ "a.txt" }, nil, "right"),
+  }, config, { queue = queue, chunk_position = "top" })))
+  state_mod.register(session)
+
+  -- Stub the backend rebuild so the refresh is hermetic (no real git).
+  local git_mod = require("diffbandit.git")
+  local real_queue = git_mod.queue
+  git_mod.queue = function()
+    return {
+      kind = "git",
+      vcs = "git",
+      root = "/repo",
+      index = 1,
+      entries = entries,
+      load = queue.load,
+    }, nil
+  end
+
+  events = {}
+  local ok = session:refresh_git_queue("a.txt", {})
+  assert_eq(ok, true, "refresh_git_queue should refresh")
+
+  -- The file on screen stayed put: no FileChanged, but the list was rebuilt.
+  assert_eq(find_event("DiffBanditFileChanged"), nil, "refreshing while staying on the same file should not emit DiffBanditFileChanged")
+  local queue_ev = find_event("DiffBanditQueueChanged")
+  assert_eq(queue_ev ~= nil, true, "refresh should emit DiffBanditQueueChanged")
+  assert_eq(queue_ev.data.file_count, 2, "DiffBanditQueueChanged data.file_count should be the queue length")
+  assert_eq(queue_ev.data.files[1].path, "a.txt", "DiffBanditQueueChanged data.files should list the entries")
+
+  -- When the queue empties, the active file went away.
+  git_mod.queue = function()
+    return nil, "no git changes"
+  end
+
+  events = {}
+  ok = session:refresh_git_queue(nil, {})
+  assert_eq(ok, true, "an empty refresh should succeed")
+
+  local file_ev = find_event("DiffBanditFileChanged")
+  assert_eq(file_ev ~= nil, true, "an emptied queue should emit DiffBanditFileChanged")
+  assert_eq(file_ev.data.path, nil, "DiffBanditFileChanged data.path should be nil when the file went away")
+
+  queue_ev = find_event("DiffBanditQueueChanged")
+  assert_eq(queue_ev ~= nil, true, "an emptied queue should emit DiffBanditQueueChanged")
+  assert_eq(queue_ev.data.file_count, 0, "DiffBanditQueueChanged data.file_count should be 0 for an empty queue")
+
+  git_mod.queue = real_queue
+  session:close()
+  state_mod.sessions = saved_sessions
 end

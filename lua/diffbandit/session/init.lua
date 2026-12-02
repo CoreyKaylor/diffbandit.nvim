@@ -2215,6 +2215,14 @@ function Session:prefetch_queue_neighbors(index)
   queue_host.prefetch_neighbors(self, index)
 end
 
+-- True when two queue entries name the same file (renames included).
+local function same_queue_entry(a, b)
+  if a == nil or b == nil then
+    return a == b
+  end
+  return a.path == b.path and a.old_path == b.old_path
+end
+
 function Session:goto_queue_file(index, chunk_position, opts)
   opts = opts or {}
   local current = self.file_queue_index or 1
@@ -2226,6 +2234,7 @@ function Session:goto_queue_file(index, chunk_position, opts)
     return false
   end
 
+  local previous_entry = queue_host.current_entry(self)
   queue_host.set_index(self, resolved_index)
   local focused_win = opts.preserve_focus and vim.api.nvim_get_current_win() or nil
   local ok, replace_err = self:replace_sources(sources, { chunk_position = chunk_position })
@@ -2233,7 +2242,11 @@ function Session:goto_queue_file(index, chunk_position, opts)
     nvim.notify_error(replace_err)
     return false
   end
-  events.emit("DiffBanditFileChanged", events.file_data(self))
+  -- The event means the active file changed: reloading the same entry (a
+  -- refresh after staging, a clamped ]f) is not a change.
+  if not same_queue_entry(previous_entry, queue_host.current_entry(self)) then
+    events.emit("DiffBanditFileChanged", events.file_data(self))
+  end
   actions.note_file_shown(self)
   if self.panel and not opts.skip_panel_render then
     panel_mod.render(self, resolved_index)
@@ -2319,7 +2332,7 @@ end
 
 function Session:refresh_git_queue(preferred_path, refresh_opts)
   refresh_opts = refresh_opts or {}
-  return panel_mod.refresh_git_queue(self, {
+  local ok = panel_mod.refresh_git_queue(self, {
     preferred_path = preferred_path,
     default_index = refresh_opts.default_index or 1,
     fallback_index = refresh_opts.fallback_index,
@@ -2329,6 +2342,8 @@ function Session:refresh_git_queue(preferred_path, refresh_opts)
         left = empty_git_source("No Git changes"),
         right = empty_git_source("No Git changes"),
       }, { chunk_position = "top" })
+      -- The active file went away; file_data reports path = nil.
+      events.emit("DiffBanditFileChanged", events.file_data(session))
       if session.panel then
         panel_mod.render(session, nil, { refresh_stage_states = true, no_initial_selection = true })
       end
@@ -2366,6 +2381,12 @@ function Session:refresh_git_queue(preferred_path, refresh_opts)
       end
     end,
   })
+  if ok then
+    -- The queue was rebuilt: the file list may have changed (entries added,
+    -- dropped, or reordered) even when the file on screen stayed put.
+    events.emit("DiffBanditQueueChanged", events.queue_data(self))
+  end
+  return ok
 end
 
 function Session:set_amend_mode(enabled)

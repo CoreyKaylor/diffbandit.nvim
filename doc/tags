@@ -22,6 +22,7 @@
 :DiffBanditUndo	diffbandit.txt	/*:DiffBanditUndo*
 :DiffBanditUnstageHunk	diffbandit.txt	/*:DiffBanditUnstageHunk*
 DiffBanditFileChanged	diffbandit.txt	/*DiffBanditFileChanged*
+DiffBanditQueueChanged	diffbandit.txt	/*DiffBanditQueueChanged*
 DiffBanditSessionClose	diffbandit.txt	/*DiffBanditSessionClose*
 DiffBanditSessionOpen	diffbandit.txt	/*DiffBanditSessionOpen*
 diffbandit	diffbandit.txt	/*diffbandit*
@@ -55,7 +56,6 @@ diffbandit-gzg	diffbandit.txt	/*diffbandit-gzg*
 diffbandit-gzp	diffbandit.txt	/*diffbandit-gzp*
 diffbandit-hunk-actions	diffbandit.txt	/*diffbandit-hunk-actions*
 diffbandit-installation	diffbandit.txt	/*diffbandit-installation*
-diffbandit-integration	diffbandit.txt	/*diffbandit-integration*
 diffbandit-jj	diffbandit.txt	/*diffbandit-jj*
 diffbandit-launcher	diffbandit.txt	/*diffbandit-launcher*
 diffbandit-lua-api	diffbandit.txt	/*diffbandit-lua-api*

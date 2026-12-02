@@ -201,10 +201,6 @@ function M.get_session(tabpage)
   return events.snapshot(session)
 end
 
-function M.get_current_session()
-  return M.get_session()
-end
-
 -- Curated snapshots of every live session, sorted by tabpage.
 function M.get_sessions()
   local tabs = {}
@@ -225,27 +221,17 @@ end
 -- nil when there is no session or the session has no file queue.
 function M.get_session_files(tabpage)
   local session = live_session(tabpage)
-  local queue = session and session.file_queue
-  if not queue then
+  if not (session and session.file_queue) then
     return nil
   end
-  return {
-    file_index = session.file_queue_index or queue.index or 1,
-    file_count = #(queue.entries or {}),
-    files = (function()
-      local files = {}
-      for i, entry in ipairs(queue.entries or {}) do
-        files[i] = { path = entry.path, old_path = entry.old_path }
-      end
-      return files
-    end)(),
-  }
+  return events.files_data(session)
 end
 
 -- Jump the queue-backed session in `tabpage` (default: current tab) to the
 -- entry whose path or old_path matches `path`. Returns true on success.
 -- Called with a single argument, that argument is the path and the current
 -- tab's session is used (matching the other getters' optional tabpage).
+-- The path may be git-relative or absolute (normalized against the queue root).
 function M.goto_file(tabpage, path)
   if path == nil then
     path = tabpage
@@ -253,12 +239,16 @@ function M.goto_file(tabpage, path)
   end
   local session = live_session(tabpage)
   local queue = session and session.file_queue
-  if not queue then
+  if not queue or path == nil then
     return false
   end
+  local relative = queue.root and git_mod.relpath(queue.root, path) or nil
+  local candidates = { path, relative }
   for i, entry in ipairs(queue.entries or {}) do
-    if entry.path == path or entry.old_path == path then
-      return session:goto_queue_file(i, "top")
+    for _, candidate in ipairs(candidates) do
+      if entry.path == candidate or entry.old_path == candidate then
+        return session:goto_queue_file(i, "top")
+      end
     end
   end
   return false
