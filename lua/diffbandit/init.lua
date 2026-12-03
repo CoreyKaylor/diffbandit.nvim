@@ -23,6 +23,7 @@ local Folder = lazy("diffbandit.folder")
 local git_workflows = lazy("diffbandit.git.workflows")
 local queue_host = require("diffbandit.host.queue")
 local config_mod = require("diffbandit.config")
+local events = require("diffbandit.events")
 
 local M = {}
 
@@ -72,6 +73,7 @@ local function start_session(left_source, right_source, opts)
     return nil, err
   end
   state.register(session)
+  events.emit("DiffBanditSessionOpen", events.snapshot(session))
   return session
 end
 
@@ -185,6 +187,75 @@ function M.is_running(query)
       tab = vim.api.nvim_get_current_tabpage()
     end
     return M.has_session(tab) or (include_panel and live_panel(tab) ~= nil)
+  end
+  return false
+end
+
+-- Curated snapshot of the live session in `tabpage` (default: current tab), or
+-- nil when there is none. The snapshot is a fresh, deep-copy-safe table.
+function M.get_session(tabpage)
+  local session = live_session(tabpage)
+  if not session then
+    return nil
+  end
+  return events.snapshot(session)
+end
+
+-- Curated snapshots of every live session, sorted by tabpage.
+function M.get_sessions()
+  local tabs = {}
+  for tabpage, session in pairs(state.sessions) do
+    if session and not session.disposed then
+      tabs[#tabs + 1] = tabpage
+    end
+  end
+  table.sort(tabs)
+  local snapshots = {}
+  for i, tabpage in ipairs(tabs) do
+    snapshots[i] = events.snapshot(state.sessions[tabpage])
+  end
+  return snapshots
+end
+
+-- File-queue view for the live session in `tabpage` (default: current tab), or
+-- nil when there is no session or the session has no file queue.
+function M.get_session_files(tabpage)
+  local session = live_session(tabpage)
+  if not (session and session.file_queue) then
+    return nil
+  end
+  return events.files_data(session)
+end
+
+-- Jump the queue-backed session in `tabpage` (default: current tab) to the
+-- entry whose path or old_path matches `path`. Returns true on success.
+-- Called with a single argument, that argument is the path and the current
+-- tab's session is used (matching the other getters' optional tabpage).
+-- The path may be git-relative or absolute (normalized against the queue root).
+function M.goto_file(tabpage, path)
+  if type(tabpage) == "string" and path == nil then
+    path = tabpage
+    tabpage = nil
+  end
+  if type(path) ~= "string" or path == "" then
+    return false
+  end
+  local session = live_session(tabpage)
+  local queue = session and session.file_queue
+  if not queue then
+    return false
+  end
+  local relative = queue.root and git_mod.relpath(queue.root, path) or nil
+  local candidates = { path, relative }
+  for i, entry in ipairs(queue.entries or {}) do
+    for _, candidate in ipairs(candidates) do
+      if entry.path == candidate or entry.old_path == candidate then
+        if (entry.status == "U" or entry.kind == "unmerged") and type(session.open_merge_file) == "function" then
+          return session:open_merge_file(i, {})
+        end
+        return session:goto_queue_file(i, "top")
+      end
+    end
   end
   return false
 end

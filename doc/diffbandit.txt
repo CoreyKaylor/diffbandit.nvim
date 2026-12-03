@@ -17,6 +17,7 @@ CONTENTS                                                     *diffbandit*
  12. Lua API                                       |diffbandit-lua-api|
  13. Testing                                       |diffbandit-testing|
  14. Jujutsu (jj)                                  |diffbandit-jj|
+ 15. Events                                        |diffbandit-events|
 
 ==============================================================================
 OVERVIEW                                            *diffbandit-overview*
@@ -910,6 +911,13 @@ LUA API                                              *diffbandit-lua-api*
   diffbandit.apply_left_others()
   diffbandit.apply_right_others()
   diffbandit.undo()
+
+  diffbandit.get_session()                  -- current-tab snapshot, or nil
+  diffbandit.get_session(tabpage)           -- that tab
+  diffbandit.get_sessions()                 -- all live sessions, by tabpage
+  diffbandit.get_session_files()            -- { file_index, file_count, files }
+  diffbandit.goto_file(path)                -- current-tab queue: jump to the entry
+  diffbandit.goto_file(tabpage, path)       -- that tab
 <
                                                 *diffbandit-editable-left*
 In a two-file view (|diffbandit-lua-api| `files()`) the right pane is the real
@@ -926,6 +934,96 @@ Each action changes only its target buffer; unsaved buffers survive closing
 the view. If a file changes on disk after it was read, hunk actions into it
 stop until you reload it (|:edit|). Diffing a file against itself keeps the
 left side read-only. Git diff sessions are not affected.
+
+==============================================================================
+EVENTS                                                   *diffbandit-events*
+
+To allow user customization and integration of external tools, certain |User|
+autocmd events are triggered under common circumstances. Each event carries a
+documented, function-free `data` table. Register a handler with
+|nvim_create_autocmd()|:
+
+>
+  vim.api.nvim_create_autocmd("User", {
+    pattern = "DiffBandit*",
+    callback = function(args)
+      local event, data = args.match, args.data
+    end,
+  })
+<
+
+Events fire synchronously once internal state is consistent: open events after
+the session is registered, close events after it is disposed. A handler that
+needs the fully-painted UI should schedule its own work with |vim.schedule()|.
+
+# Session events ~
+
+                                                  *DiffBanditSessionOpen*
+- `DiffBanditSessionOpen` - just after a diff, merge, or folder session
+  opens. `data` is a curated snapshot:
+    <id>                 session id
+    <tabpage>            tabpage the session lives in
+    <kind>               "diff" | "merge" | "folder"
+    <vcs>                "git" | "jj" | nil (queue backend, when a queue exists)
+    <git_root>           repository root (queue-backed or merge)
+    <left_buf>           left pane buffer (diff, folder)
+    <right_buf>          right pane buffer (diff, folder)
+    <has_left>           left pane exists (diff, folder)
+    <has_right>          right pane exists (diff, folder)
+    <is_left_editable>   left pane editable (diff)
+    <is_right_editable>  right pane editable (diff)
+    <left_path>          left file path, absolute (diff)
+    <right_path>         right file path, absolute (diff)
+    <left_relpath>       left file path, git-relative (diff)
+    <right_relpath>      right file path, git-relative (diff)
+    <local_buf>          "local" side buffer (merge)
+    <remote_buf>         "remote" side buffer (merge)
+    <result_buf>         result buffer (merge)
+    <path>               conflicted file path (merge)
+    <title>              folder title (folder)
+    <left_root>          left folder root (folder)
+    <right_root>         right folder root (folder)
+    <file_index>         active file index (queue-backed)
+    <file_count>         number of files (queue-backed)
+    <files>              { { path, old_path }, ... } (queue-backed)
+
+                                                  *DiffBanditSessionClose*
+- `DiffBanditSessionClose` - after a session is disposed. `data` is
+  `{ tabpage, id, kind }`. Fires exactly once per session; closing an
+  already-disposed session is a no-op.
+
+# File and queue events ~
+
+                                                  *DiffBanditFileChanged*
+- `DiffBanditFileChanged` - just after the active file changes in a
+  queue-backed diff session (|diffbandit-]f|, |diffbandit-[f|). `data`
+  fields:
+    <tabpage>     tabpage the session lives in
+    <id>          session id
+    <kind>        "diff"
+    <path>        new queue entry path
+    <old_path>    rename source of the new entry
+    <file_index>  active file index
+    <file_count>  number of files
+  Reloading the entry already on screen does not emit this event. When the
+  queue empties, `path` and `file_index` are nil and `file_count` is 0.
+
+                                                  *DiffBanditQueueChanged*
+- `DiffBanditQueueChanged` - after a queue-backed session rebuilds its file
+  queue. `data` fields:
+    <tabpage>     tabpage the session lives in
+    <id>          session id
+    <kind>        "diff"
+    <file_index>  active file index
+    <file_count>  number of files
+    <files>       { { path, old_path }, ... }
+
+Read the current state with the |diffbandit-lua-api| getters `get_session()`,
+`get_sessions()`, and `get_session_files()`. Each returns a fresh, curated
+snapshot (never a live reference to internal session state), so a consumer may
+mutate the result freely. `goto_file(path)` (or `goto_file(tabpage, path)`)
+jumps a queue-backed session to the entry whose `path` or `old_path` matches
+(a git-relative or absolute path).
 
 ==============================================================================
 TESTING                                              *diffbandit-testing*

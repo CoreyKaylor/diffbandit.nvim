@@ -23,6 +23,7 @@ local view_builder = require("diffbandit.diff.view")
 local connector_width = require("diffbandit.connector.width")
 local config_mod = require("diffbandit.config")
 local kitty = require("diffbandit.kitty")
+local events = require("diffbandit.events")
 
 local Merge = {}
 Merge.__index = Merge
@@ -343,6 +344,7 @@ function Merge.start(data, config, opts)
   local self = setmetatable({}, Merge)
   self.config = config or state.get_config()
   self.id = state.next_session_id()
+  self.kind = "merge"
   self.ns = vim.api.nvim_create_namespace("DiffBanditMerge" .. tostring(self.id))
   self.result_left_ns = vim.api.nvim_create_namespace("DiffBanditMergeResultLeft" .. tostring(self.id))
   self.result_right_ns = vim.api.nvim_create_namespace("DiffBanditMergeResultRight" .. tostring(self.id))
@@ -573,6 +575,7 @@ function Merge.start(data, config, opts)
     vim.api.nvim_set_current_win(self.result_win)
   end
   state.register(self)
+  events.emit("DiffBanditSessionOpen", events.snapshot(self))
   return self, nil
 end
 
@@ -2518,6 +2521,7 @@ function Merge:goto_queue_file(index, chunk_position, opts)
     return false
   end
   state.register(session)
+  events.emit("DiffBanditSessionOpen", events.snapshot(session))
   -- Replace this merge view rather than stacking a tab per switch (issue #20).
   self:close()
   if session.tabpage and vim.api.nvim_tabpage_is_valid(session.tabpage) then
@@ -2973,6 +2977,7 @@ function Merge:close(from_autocmd)
       pcall(vim.api.nvim_buf_delete, buf, { force = true })
     end
   end
+  events.emit("DiffBanditSessionClose", events.close_data(self))
 end
 
 return Merge

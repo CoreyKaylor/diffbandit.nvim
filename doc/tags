@@ -22,6 +22,10 @@
 :DiffBanditToggleStageHunk	diffbandit.txt	/*:DiffBanditToggleStageHunk*
 :DiffBanditUndo	diffbandit.txt	/*:DiffBanditUndo*
 :DiffBanditUnstageHunk	diffbandit.txt	/*:DiffBanditUnstageHunk*
+DiffBanditFileChanged	diffbandit.txt	/*DiffBanditFileChanged*
+DiffBanditQueueChanged	diffbandit.txt	/*DiffBanditQueueChanged*
+DiffBanditSessionClose	diffbandit.txt	/*DiffBanditSessionClose*
+DiffBanditSessionOpen	diffbandit.txt	/*DiffBanditSessionOpen*
 diffbandit	diffbandit.txt	/*diffbandit*
 diffbandit-<<	diffbandit.txt	/*diffbandit-<<*
 diffbandit-<Space>	diffbandit.txt	/*diffbandit-<Space>*
@@ -41,6 +45,7 @@ diffbandit-commands	diffbandit.txt	/*diffbandit-commands*
 diffbandit-commit-panel	diffbandit.txt	/*diffbandit-commit-panel*
 diffbandit-configuration	diffbandit.txt	/*diffbandit-configuration*
 diffbandit-editable-left	diffbandit.txt	/*diffbandit-editable-left*
+diffbandit-events	diffbandit.txt	/*diffbandit-events*
 diffbandit-folder-diff	diffbandit.txt	/*diffbandit-folder-diff*
 diffbandit-fugitive	diffbandit.txt	/*diffbandit-fugitive*
 diffbandit-g<	diffbandit.txt	/*diffbandit-g<*

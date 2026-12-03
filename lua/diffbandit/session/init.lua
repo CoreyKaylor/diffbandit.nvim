@@ -26,6 +26,7 @@ local kitty = require("diffbandit.kitty")
 local winbar = require("diffbandit.util.winbar")
 local layout = require("diffbandit.util.layout")
 local open_file = require("diffbandit.session.open_file")
+local events = require("diffbandit.events")
 
 local Session = {}
 Session.__index = Session
@@ -100,13 +101,22 @@ local function assign_pane_metrics(self, sources, view)
   self.connector_core_width = connector_width.base(view, self.config)
 end
 
+local function entry_identity(entry)
+  if not entry then
+    return nil
+  end
+  return { path = entry.path, old_path = entry.old_path }
+end
+
 function Session.start(sources, config, opts)
   opts = opts or {}
   local self = setmetatable({}, Session)
   self.id = state.next_session_id()
+  self.kind = "diff"
   self.config = config
   self.file_queue = opts.queue
   self.file_queue_index = opts.queue and (opts.queue.index or 1) or nil
+  self.last_emitted_file = entry_identity(queue_host.current_entry(self))
   self.document_lru = diff_document.new_lru()
   local model, err = build_document_for_sources(self, sources, config)
   if not model then
@@ -1517,6 +1527,7 @@ function Session:dispose()
       end
     end
   end
+  events.emit("DiffBanditSessionClose", events.close_data(self))
 end
 
 -- Repository views follow the quickfix list; a plain two-file diff has no other
@@ -1658,6 +1669,9 @@ function Session:follow_quickfix_entry(entry, _, idx, context)
     end
     if not self:goto_queue_file(index or 1, "top", {}) then
       return
+    end
+    if replacement then
+      events.emit("DiffBanditQueueChanged", events.queue_data(self))
     end
   end
   local chunk = self:chunk_for_right_line(math.max(entry.lnum, 1))
@@ -2225,6 +2239,22 @@ function Session:prefetch_queue_neighbors(index)
   queue_host.prefetch_neighbors(self, index)
 end
 
+-- True when two queue entries name the same file (renames included).
+local function same_queue_entry(a, b)
+  if a == nil or b == nil then
+    return a == b
+  end
+  return a.path == b.path and a.old_path == b.old_path
+end
+
+function Session:sync_emitted_file(next_entry)
+  if same_queue_entry(self.last_emitted_file, next_entry) then
+    return
+  end
+  self.last_emitted_file = entry_identity(next_entry)
+  events.emit("DiffBanditFileChanged", events.file_data(self))
+end
+
 function Session:goto_queue_file(index, chunk_position, opts)
   opts = opts or {}
   local current = self.file_queue_index or 1
@@ -2243,6 +2273,9 @@ function Session:goto_queue_file(index, chunk_position, opts)
     nvim.notify_error(replace_err)
     return false
   end
+  -- Compare with the last emission: refresh and quickfix callers replace the
+  -- queue and index before navigating, so the current entry is not a baseline.
+  self:sync_emitted_file(queue_host.current_entry(self))
   actions.note_file_shown(self)
   if self.panel and not opts.skip_panel_render then
     panel_mod.render(self, resolved_index)
@@ -2328,7 +2361,7 @@ end
 
 function Session:refresh_git_queue(preferred_path, refresh_opts)
   refresh_opts = refresh_opts or {}
-  return panel_mod.refresh_git_queue(self, {
+  local ok = panel_mod.refresh_git_queue(self, {
     preferred_path = preferred_path,
     default_index = refresh_opts.default_index or 1,
     fallback_index = refresh_opts.fallback_index,
@@ -2338,6 +2371,8 @@ function Session:refresh_git_queue(preferred_path, refresh_opts)
         left = empty_git_source("No Git changes"),
         right = empty_git_source("No Git changes"),
       }, { chunk_position = "top" })
+      -- The active file went away; repeated empty refreshes stay silent.
+      session:sync_emitted_file(nil)
       if session.panel then
         panel_mod.render(session, nil, { refresh_stage_states = true, no_initial_selection = true })
       end
@@ -2375,6 +2410,12 @@ function Session:refresh_git_queue(preferred_path, refresh_opts)
       end
     end,
   })
+  if ok then
+    -- The queue was rebuilt: the file list may have changed (entries added,
+    -- dropped, or reordered) even when the file on screen stayed put.
+    events.emit("DiffBanditQueueChanged", events.queue_data(self))
+  end
+  return ok
 end
 
 function Session:set_amend_mode(enabled)

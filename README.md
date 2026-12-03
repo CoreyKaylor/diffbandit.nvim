@@ -1054,6 +1054,14 @@ if diffbandit.owns_buffer(bufnr) then end                    -- session/panel ow
 if diffbandit.is_running({ buf = bufnr }) then end           -- same
 if diffbandit.is_running({ panel = true }) then end          -- current tab, include commit_panel
 if diffbandit.is_running({ any = true, panel = true }) then end
+
+-- Session snapshot getters (fresh, curated copies; never live state).
+diffbandit.get_session()               -- current-tab snapshot, or nil
+diffbandit.get_session(tabpage)        -- that tab
+diffbandit.get_sessions()              -- all live sessions, sorted by tabpage
+diffbandit.get_session_files()         -- { file_index, file_count, files }, or nil
+diffbandit.goto_file(path)             -- current-tab queue: jump to the matching entry
+diffbandit.goto_file(tabpage, path)    -- that tab
 ```
 
 Hunk actions are also exposed as Lua functions:
@@ -1067,6 +1075,18 @@ diffbandit.apply_left_hunk()
 diffbandit.apply_right_hunk()
 diffbandit.undo()
 ```
+
+### Events
+
+DiffBandit emits `User` autocmds that other plugins can react to:
+
+- `DiffBanditSessionOpen` — a diff, merge, or folder session opened
+- `DiffBanditSessionClose` — a session closed
+- `DiffBanditFileChanged` — the active file changed in a queue-backed session
+- `DiffBanditQueueChanged` — the file queue changed
+
+Each event carries a documented `data` table. See `:help diffbandit-events`
+for the full reference and a subscription example.
 
 ## Testing
 
