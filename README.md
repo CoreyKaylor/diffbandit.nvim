@@ -93,7 +93,8 @@ With `lazy.nvim`:
     "CoreyKaylor/diffbandit.nvim",
     cmd = {
         "DiffBandit",
-                "DiffBanditBuffers",
+        "DiffBanditBuffers",
+        "DiffBanditFromDiff",
         "DiffBanditOrig",
         "DiffBanditFolderDiff",
         "DiffBanditGit",
@@ -168,6 +169,17 @@ Compare two loaded buffers by buffer number:
 ```vim
 :DiffBanditBuffers 3 7
 ```
+
+Open an existing two-window Neovim diff (for example, from `nvim -d`,
+`:diffsplit`, or `:diffthis`):
+
+```vim
+:DiffBanditFromDiff
+```
+
+DiffBandit opens a new tab with the original editable buffers, including
+unsaved text. Read-only buffers are shown as snapshots. Press `q` to
+return to the native diff, or `:w` in an editable pane to save that file.
 
 Compare the current buffer, unsaved edits included, with the file on disk
 (like `:DiffOrig`; no version control needed). The disk side is read again
@@ -1026,7 +1038,7 @@ local diffbandit = require("diffbandit")
 diffbandit.setup({})
 diffbandit.files("left.txt", "right.txt")
 diffbandit.files("source.txt", "live.txt", { editable_left = true }) -- opt-in two-way file editing
-diffbandit.buffers(left_bufnr, right_bufnr)
+diffbandit.buffers(left_bufnr, right_bufnr, { editable_left = true }) -- opt-in two-way buffer editing
 diffbandit.orig(bufnr)                     -- buffer vs. the file on disk (0 = current)
 diffbandit.folder_diff("left-dir", "right-dir")
 diffbandit.git({ mode = "all" })

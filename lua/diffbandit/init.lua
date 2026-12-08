@@ -318,13 +318,27 @@ end
 
 function M.buffers(bufnr_a, bufnr_b, opts)
   opts = opts or {}
+  bufnr_a = bufnr_a == 0 and vim.api.nvim_get_current_buf() or bufnr_a
+  bufnr_b = bufnr_b == 0 and vim.api.nvim_get_current_buf() or bufnr_b
+
   local left_source = source_mod.from_buffer(bufnr_a, opts.left_label)
   local right_source = source_mod.from_buffer(bufnr_b, opts.right_label)
-  right_source.editable = {
-    target = "buffer",
-    bufnr = bufnr_b,
-    path = right_source.path,
-  }
+
+  local function attach(source, bufnr)
+    source.editable = {
+      target = "buffer",
+      bufnr = bufnr,
+      path = source.path,
+    }
+  end
+
+  if opts.editable_left and bufnr_a ~= bufnr_b then
+    attach(left_source, bufnr_a)
+  end
+  if opts.editable_right ~= false then
+    attach(right_source, bufnr_b)
+  end
+
   return start_session(left_source, right_source, opts)
 end
 

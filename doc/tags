@@ -8,6 +8,7 @@
 :DiffBanditCommitPanel	diffbandit.txt	/*:DiffBanditCommitPanel*
 :DiffBanditDiscardHunk	diffbandit.txt	/*:DiffBanditDiscardHunk*
 :DiffBanditFolderDiff	diffbandit.txt	/*:DiffBanditFolderDiff*
+:DiffBanditFromDiff	diffbandit.txt	/*:DiffBanditFromDiff*
 :DiffBanditGit	diffbandit.txt	/*:DiffBanditGit*
 :DiffBanditGitCheckout	diffbandit.txt	/*:DiffBanditGitCheckout*
 :DiffBanditGitCommit	diffbandit.txt	/*:DiffBanditGitCommit*

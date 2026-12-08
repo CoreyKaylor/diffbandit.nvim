@@ -54,7 +54,8 @@ With lazy.nvim:
     "CoreyKaylor/diffbandit.nvim",
     cmd = {
         "DiffBandit",
-                "DiffBanditBuffers",
+        "DiffBanditBuffers",
+        "DiffBanditFromDiff",
         "DiffBanditOrig",
         "DiffBanditFolderDiff",
         "DiffBanditGit",
@@ -93,6 +94,14 @@ COMMANDS                                            *diffbandit-commands*
                                                  *:DiffBanditBuffers*
 :DiffBanditBuffers {left-bufnr} {right-bufnr}
         Open a DiffBandit view comparing two loaded buffers.
+
+                                                *:DiffBanditFromDiff*
+:DiffBanditFromDiff
+        Open a DiffBandit tab from exactly two native diff windows in the
+        current tab (|-d|, |:diffsplit|, or |:diffthis|). The new tab
+        reuses the original editable buffers, including unsaved changes.
+        Read-only or non-modifiable buffers are shown as snapshots. Press
+        `q` to return to the native diff.
 
                                                     *:DiffBanditOrig*
 :DiffBanditOrig [buffer]
@@ -934,6 +943,10 @@ Each action changes only its target buffer; unsaved buffers survive closing
 the view. If a file changes on disk after it was read, hunk actions into it
 stop until you reload it (|:edit|). Diffing a file against itself keeps the
 left side read-only. Git diff sessions are not affected.
+
+The same `editable_left` option applies to `buffers()`. Its right pane
+uses the original buffer by default. Set `editable_right = false` to
+use a read-only snapshot on the right instead.
 
 ==============================================================================
 EVENTS                                                   *diffbandit-events*

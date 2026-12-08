@@ -146,6 +146,45 @@ end, {
   desc = "Open DiffBandit diff view for two buffers",
 })
 
+vim.api.nvim_create_user_command("DiffBanditFromDiff", function()
+  local windows = vim.tbl_filter(function(win)
+    return vim.wo[win].diff
+  end, vim.api.nvim_tabpage_list_wins(0))
+
+  if #windows ~= 2 then
+    nvim.notify_error("expected exactly two native diff windows in this tab", "DiffBanditFromDiff")
+    return
+  end
+
+  local first = vim.api.nvim_win_get_position(windows[1])
+  local second = vim.api.nvim_win_get_position(windows[2])
+  if first[1] > second[1] or (first[1] == second[1] and first[2] > second[2]) then
+    windows[1], windows[2] = windows[2], windows[1]
+  end
+
+  local left = vim.api.nvim_win_get_buf(windows[1])
+  local right = vim.api.nvim_win_get_buf(windows[2])
+  if left == right then
+    nvim.notify_error("expected two distinct buffers", "DiffBanditFromDiff")
+    return
+  end
+  if diffbandit.owns_buffer(left) or diffbandit.owns_buffer(right) then
+    nvim.notify_error("a buffer is already open in DiffBandit", "DiffBanditFromDiff")
+    return
+  end
+
+  local function can_edit(buf)
+    return vim.bo[buf].modifiable and not vim.bo[buf].readonly
+  end
+
+  report(diffbandit.buffers(left, right, {
+    editable_left = can_edit(left),
+    editable_right = can_edit(right),
+  }))
+end, {
+  desc = "Open the current native diff pair in DiffBandit",
+})
+
 vim.api.nvim_create_user_command("DiffBanditOrig", function(opts)
   local bufnr = 0
   if opts.fargs[1] then

@@ -48,6 +48,7 @@ local specs = {
   "34_open_file.lua",
   "35_render_recovery.lua",
   "36_orig.lua",
+  "37_native_diff.lua",
   "40_oracle.lua",
   "45_kitty.lua",
   "46_kitty_tmux.lua",
