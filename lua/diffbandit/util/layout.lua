@@ -109,6 +109,11 @@ function M.win_opts.source(winhl, overrides)
     signcolumn = "no",
     scrolloff = -1,
     sidescrolloff = 0,
+    -- Borrowed buffers can carry these from a native diff window.
+    diff = false,
+    scrollbind = false,
+    cursorbind = false,
+    foldmethod = "manual",
     foldenable = false,
     winhl = winhl or M.winhl.source,
   }
