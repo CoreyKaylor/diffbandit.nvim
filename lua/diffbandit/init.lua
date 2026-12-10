@@ -329,6 +329,7 @@ function M.buffers(bufnr_a, bufnr_b, opts)
       target = "buffer",
       bufnr = bufnr,
       path = source.path,
+      saved_bufhidden = vim.bo[bufnr].bufhidden,
     }
   end
 

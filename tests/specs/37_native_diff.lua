@@ -14,6 +14,9 @@ do
   vim.api.nvim_buf_set_lines(right, 0, -1, false, { "right first", "same", "right last" })
   vim.cmd.diffthis()
 
+  vim.bo[left].bufhidden = "wipe"
+  vim.bo[right].bufhidden = ""
+
   -- The left diff pane starts lower than the right one.
   vim.api.nvim_set_current_win(left_win)
   vim.cmd("leftabove new")
@@ -46,6 +49,8 @@ do
   assert_eq(vim.api.nvim_get_current_tabpage(), native_tab, "close returns to the native diff")
   assert_eq(vim.api.nvim_win_get_buf(left_win), left, "original left window keeps its buffer")
   assert_eq(vim.api.nvim_win_get_buf(right_win), right, "original right window keeps its buffer")
+  assert_eq(vim.bo[left].bufhidden, "wipe", "left bufhidden is restored")
+  assert_eq(vim.bo[right].bufhidden, "", "right bufhidden is restored")
   for _, win in ipairs({ left_win, right_win }) do
     assert_eq(vim.wo[win].diff, true, "native diff is still active")
     assert_eq(vim.wo[win].scrollbind, true, "native scroll binding is preserved")
@@ -62,7 +67,22 @@ do
   api.close()
   assert_eq(vim.bo[right].readonly, true, "native readonly option survives")
 
-  vim.cmd("tabclose!")
+  -- Closing the original tab first still keeps both unsaved buffers alive.
+  vim.bo[right].readonly = false
+  vim.cmd.DiffBanditFromDiff()
+  local diff_tab = assert(api.get_session()).tabpage
+  vim.api.nvim_set_current_tabpage(native_tab)
+  vim.cmd.tabclose()
+  vim.api.nvim_set_current_tabpage(diff_tab)
+  api.close()
+
+  assert_eq(vim.wait(1000, function()
+    return vim.api.nvim_buf_is_loaded(left) and vim.bo[left].bufhidden == "wipe"
+  end), true, "restore wipe only after the last pane closes")
+  assert_eq(vim.bo[right].bufhidden, "", "hidden right buffer restores its option")
+  assert_eq(vim.api.nvim_buf_get_lines(left, 0, 1, false)[1], "right first", "hidden left keeps its edit")
+  assert_eq(vim.api.nvim_buf_get_lines(right, 2, 3, false)[1], "left last", "hidden right keeps its edit")
+
   vim.api.nvim_buf_delete(left, { force = true })
   vim.api.nvim_buf_delete(right, { force = true })
 end

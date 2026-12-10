@@ -1491,6 +1491,37 @@ function Session:clear_buffer_paint_namespaces(buf)
   end
 end
 
+local function restore_borrowed_bufhidden(editable, tabpage)
+  if not editable or editable.saved_bufhidden == nil then
+    return
+  end
+
+  local buf = editable.bufnr
+  local function restore()
+    if vim.api.nvim_buf_is_valid(buf)
+        and vim.bo[buf].bufhidden == "hide"
+        and not require("diffbandit").owns_buffer(buf) then
+      vim.bo[buf].bufhidden = editable.saved_bufhidden
+    end
+  end
+
+  local windows = vim.fn.win_findbuf(buf)
+  for _, win in ipairs(windows) do
+    if vim.api.nvim_win_get_tabpage(win) ~= tabpage then
+      restore()
+      return
+    end
+  end
+
+  -- A scratch pane can trigger disposal before the source windows close.
+  -- Keep the last window from unloading or wiping the borrowed buffer.
+  if #windows > 0 then
+    vim.schedule(restore)
+  else
+    restore()
+  end
+end
+
 function Session:dispose()
   if self.disposed then
     return
@@ -1506,6 +1537,8 @@ function Session:dispose()
   self:clear_buffer_paint_namespaces(self.right_buf)
   document.cleanup_created_buffer(self.left and self.left.editable)
   document.cleanup_created_buffer(self.right and self.right.editable)
+  restore_borrowed_bufhidden(self.left and self.left.editable, self.tabpage)
+  restore_borrowed_bufhidden(self.right and self.right.editable, self.tabpage)
   state.unregister(self.tabpage)
   if self.autocmd_group then
     pcall(vim.api.nvim_del_augroup_by_id, self.autocmd_group)
