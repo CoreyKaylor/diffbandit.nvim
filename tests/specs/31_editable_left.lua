@@ -66,7 +66,9 @@ do
       "undo restores the left buffer"
     )
 
-    session:goto_next_chunk()
+    -- Where :undo leaves the cursor differs by Neovim version (0.13 restores
+    -- it to before the change), so pick the one hunk directly.
+    session:goto_chunk(1)
     local applied, apply_err = actions_mod.apply_left(session)
     assert_eq(applied, true, "left hunk applies to right: " .. tostring(apply_err))
     assert_eq(vim.bo[session.right_buf].modified, true, "right buffer is modified")

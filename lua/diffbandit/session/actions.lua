@@ -975,6 +975,42 @@ function M.mark_undo_position(session, path)
   end
 end
 
+-- The undo step a buffer was at before `seq` was made: the entry listed just
+-- before it, on its own branch (alternate branches share that parent).
+local function parent_undo_seq(entries, seq, parent)
+  parent = parent or 0
+  for _, entry in ipairs(entries or {}) do
+    if entry.seq == seq then
+      return parent
+    end
+    local found = parent_undo_seq(entry.alt, seq, parent)
+    if found then
+      return found
+    end
+    parent = entry.seq
+  end
+  return nil
+end
+
+--- Re-reading the right pane's file (:checktime, autoread, :e) adds an undo
+--- step even when the text is the same, as it is after an action wrote the
+--- file. When that step sits right on top of the newest action, keep the
+--- action tied to the pane so `u` still undoes it. A reload that brought in
+--- someone else's change is refused by M.undo, which checks the file first.
+function M.note_buffer_reload(session, bufnr)
+  local entry = M.latest_undo(session)
+  if not (entry and bufnr == session.right_buf and entry.right_undo_buf == bufnr) then
+    return
+  end
+  local ok, tree = pcall(vim.api.nvim_buf_call, bufnr, vim.fn.undotree)
+  if not (ok and type(tree) == "table") then
+    return
+  end
+  if parent_undo_seq(tree.entries, tree.seq_cur) == entry.right_undo_seq then
+    mark_entry(session, entry)
+  end
+end
+
 --- After the pane switches files: edits from here on undo before an action on a
 --- file that left the queue, and edits from before do not.
 function M.note_file_shown(session)

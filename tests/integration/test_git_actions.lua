@@ -68,6 +68,9 @@ T["actions"] = function()
   child:settle()
   state.diff_contains(repo, "worktree", "action.txt", "action base line",
     ">> should discard worktree side while staged change remains")
+  -- Re-reading the file adds an undo step (Neovim 0.13's autoread does this on
+  -- its own); u must still undo the action.
+  child:cmd("checktime"):settle()
 
   child:keys("u")
   child:settle()

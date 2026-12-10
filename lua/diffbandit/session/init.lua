@@ -678,6 +678,7 @@ function Session:setup_autocmds()
           end
           document.update_disk_snapshot(editable)
           editable.eol_changes = nil
+          actions.note_buffer_reload(self, bufnr)
           self.reload_disk_sources = true
           self:refresh_editable_side(side)
         end,
