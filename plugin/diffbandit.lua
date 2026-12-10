@@ -158,7 +158,8 @@ vim.api.nvim_create_user_command("DiffBanditFromDiff", function()
 
   local first = vim.api.nvim_win_get_position(windows[1])
   local second = vim.api.nvim_win_get_position(windows[2])
-  if first[1] > second[1] or (first[1] == second[1] and first[2] > second[2]) then
+  -- Keep side-by-side windows in column order even if their tops differ.
+  if first[2] > second[2] or (first[2] == second[2] and first[1] > second[1]) then
     windows[1], windows[2] = windows[2], windows[1]
   end
 

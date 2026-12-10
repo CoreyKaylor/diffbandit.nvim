@@ -14,6 +14,11 @@ do
   vim.api.nvim_buf_set_lines(right, 0, -1, false, { "right first", "same", "right last" })
   vim.cmd.diffthis()
 
+  -- The left diff pane starts lower than the right one.
+  vim.api.nvim_set_current_win(left_win)
+  vim.cmd("leftabove new")
+  vim.api.nvim_set_current_win(right_win)
+
   if vim.fn.exists(":DiffBanditFromDiff") ~= 2 then
     dofile(root .. "/plugin/diffbandit.lua")
   end
@@ -22,6 +27,18 @@ do
   assert_eq(api.owns_buffer(left), true, "native left buffer is attached")
   assert_eq(api.owns_buffer(right), true, "native right buffer is attached")
 
+  local session = assert(api.get_session())
+  assert_eq(session.left_buf, left, "the left column stays on the left")
+  assert_eq(session.right_buf, right, "the right column stays on the right")
+
+  for _, buf in ipairs({ left, right }) do
+    local win = vim.fn.bufwinid(buf)
+    assert_eq(vim.wo[win].diff, false, "DiffBandit pane does not use native diff")
+    assert_eq(vim.wo[win].scrollbind, false, "DiffBandit pane uses its own scroll sync")
+    assert_eq(vim.wo[win].cursorbind, false, "DiffBandit pane does not use native cursor binding")
+    assert_eq(vim.wo[win].foldmethod, "manual", "DiffBandit pane does not use native diff folds")
+  end
+
   vim.cmd("1DiffBanditApplyRightHunk")
   vim.cmd("3DiffBanditApplyLeftHunk")
   api.close()
@@ -29,7 +46,12 @@ do
   assert_eq(vim.api.nvim_get_current_tabpage(), native_tab, "close returns to the native diff")
   assert_eq(vim.api.nvim_win_get_buf(left_win), left, "original left window keeps its buffer")
   assert_eq(vim.api.nvim_win_get_buf(right_win), right, "original right window keeps its buffer")
-  assert_eq(vim.wo[left_win].diff and vim.wo[right_win].diff, true, "native diff is still active")
+  for _, win in ipairs({ left_win, right_win }) do
+    assert_eq(vim.wo[win].diff, true, "native diff is still active")
+    assert_eq(vim.wo[win].scrollbind, true, "native scroll binding is preserved")
+    assert_eq(vim.wo[win].cursorbind, true, "native cursor binding is preserved")
+    assert_eq(vim.wo[win].foldmethod, "diff", "native diff folding is preserved")
+  end
   assert_eq(vim.api.nvim_buf_get_lines(left, 0, 1, false)[1], "right first", "left edit survives")
   assert_eq(vim.api.nvim_buf_get_lines(right, 2, 3, false)[1], "left last", "right edit survives")
 
