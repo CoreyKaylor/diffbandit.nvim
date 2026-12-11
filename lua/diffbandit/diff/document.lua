@@ -14,29 +14,28 @@ local function diff_key(diff_opts)
   return diff_opts.ignore_whitespace and "iw" or "w"
 end
 
-local function source_tick(source)
-  local editable = source and source.editable
-  local bufnr = editable and editable.bufnr
-  if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
-    return vim.api.nvim_buf_get_changedtick(bufnr)
+local function digest_source(source)
+  if not source then
+    return "1:0:" .. vim.fn.sha256("")
   end
-  return 0
+  local value = source.text
+  if value == nil then
+    value = table.concat(source.lines or {}, "\n")
+  end
+  local eol = source.eol ~= false and "1" or "0"
+  return eol .. ":" .. tostring(#value) .. ":" .. vim.fn.sha256(value)
 end
 
-local function digest_text(value)
-  value = value or ""
-  return tostring(#value) .. ":" .. vim.fn.sha256(value)
-end
-
+-- Content-based identity. Editable buffers are refreshed into `source.text`
+-- before lookup, so omitting `b:changedtick` preserves prefetched document
+-- models when `acquire_buffer` loads an unmodified file for the first time.
 function M.identity_key(sources, config)
   local left = sources and sources.left or {}
   local right = sources and sources.right or {}
   return table.concat({
     diff_key((config or {}).diff),
-    tostring(source_tick(left)),
-    digest_text(left.text),
-    tostring(source_tick(right)),
-    digest_text(right.text),
+    digest_source(left),
+    digest_source(right),
   }, "|")
 end
 

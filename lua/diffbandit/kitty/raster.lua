@@ -14,6 +14,7 @@
 -- still read as a line), and the active chunk gets a border stroke along both
 -- edges (drawCurveLine).
 local curves = require("diffbandit.connector.curves")
+local native = require("diffbandit.native")
 
 local M = {}
 
@@ -251,12 +252,18 @@ end
 function M.render(ribbons, spec)
   local cw, ch = spec.cell_w, spec.cell_h
   local w, h = spec.cols * cw, spec.rows * ch
-  local n = w * h * 4
-  local use_ffi = has_ffi and spec.use_ffi ~= false
-  local buf = new_buffer(n, use_ffi)
   if w <= 0 or h <= 0 then
     return "", w, h
   end
+  if spec.use_ffi ~= false then
+    local api = native.get()
+    if api then
+      return api.render_ribbons_rgba(ribbons, spec)
+    end
+  end
+  local n = w * h * 4
+  local use_ffi = has_ffi and spec.use_ffi ~= false
+  local buf = new_buffer(n, use_ffi)
   local curve_w = spec.curve_w and min(spec.curve_w, w) or w
   local curve_x0 = spec.curve_x0 or (w - curve_w) / 2
   local shape = M.shape(w, curve_x0, curve_w)

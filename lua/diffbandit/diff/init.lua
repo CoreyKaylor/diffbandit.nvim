@@ -1,6 +1,7 @@
 local text = require("diffbandit.util.text")
 local smart_align = require("diffbandit.diff.smart_align")
 local word_diff = require("diffbandit.diff.word_diff")
+local native = require("diffbandit.native")
 
 local M = {}
 
@@ -145,6 +146,14 @@ function M.compute_hunks_from_lines(left_lines, right_lines, opts, eol)
   right_lines = right_lines or {}
   opts = opts or {}
 
+  local api = native.get()
+  if api then
+    local hunks, err = api.compute_hunks_from_lines(left_lines, right_lines, opts, eol)
+    if hunks then
+      return hunks, err
+    end
+  end
+
   local ok, ranges = pcall(smart_align.compare_lines, left_lines, right_lines, opts)
   if not ok then
     return {}, string.format("diff failed: %s", ranges)
@@ -174,9 +183,17 @@ end
 -- Hunks between two stored texts, diffed as decoded lines (util/text) so
 -- they line up with the sources DiffBandit shows.
 function M.compute_hunks(left_text, right_text, opts)
+  opts = opts or {}
+  local api = native.get()
+  if api then
+    local hunks, err = api.compute_hunks(left_text or "", right_text or "", opts)
+    if hunks then
+      return hunks, err
+    end
+  end
   local left_lines, left_format = text.decode(left_text or "")
   local right_lines, right_format = text.decode(right_text or "")
-  return M.compute_hunks_from_lines(left_lines, right_lines, opts or {},
+  return M.compute_hunks_from_lines(left_lines, right_lines, opts,
     { left = left_format.eol, right = right_format.eol })
 end
 
@@ -187,6 +204,13 @@ end
 -- is reported as `add_start` (rendered as an appended green tail); all other
 -- difference ranges become emphasis spans.
 function M.changed_spans(left_line, right_line)
+  local api = native.get()
+  if api then
+    local spans = api.changed_spans(left_line or "", right_line or "")
+    if spans then
+      return spans
+    end
+  end
   local right_len = #right_line
   if left_line == right_line then
     return {

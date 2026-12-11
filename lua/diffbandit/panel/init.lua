@@ -598,6 +598,42 @@ end
 function M.refresh_git_queue(session, opts)
   opts = opts or {}
   local queue = session.file_queue
+  if queue and queue.kind == "custom" then
+    local current_entry = queue.entries and queue.entries[session.file_queue_index or queue.index or 1]
+    local preferred_path = opts.preferred_path or (current_entry and (current_entry.path or current_entry.old_path))
+    if type(queue.refresh) == "function" then
+      local ok, err = queue.refresh()
+      if ok == false then
+        if err then
+          nvim.notify_info(tostring(err))
+        end
+        return false, err
+      end
+    elseif queue.source_cache then
+      queue.source_cache = {}
+    end
+    local count = #(queue.entries or {})
+    local idx = count > 0 and math.max(1, math.min(session.file_queue_index or queue.index or 1, count)) or 0
+    if preferred_path and count > 0 then
+      for i, entry in ipairs(queue.entries) do
+        if entry.path == preferred_path or entry.old_path == preferred_path then
+          idx = i
+          break
+        end
+      end
+    end
+    queue.index = idx
+    session.file_queue_index = idx
+    if count > 0 and type(session.goto_queue_file) == "function" then
+      session:goto_queue_file(idx, "top", { preserve_focus = true })
+    end
+    if session.panel and opts.render_panel ~= false then
+      M.render(session, idx > 0 and idx or nil, { no_initial_selection = idx == 0 })
+    end
+    local events = require("diffbandit.events")
+    events.emit("DiffBanditQueueChanged", events.queue_data(session))
+    return true, nil
+  end
   if not queue or queue.kind ~= "git" then
     return false, "no Git file queue configured"
   end
@@ -861,6 +897,11 @@ function M.review_details(queue)
       base = review.base,
       target = review.target,
     }
+  elseif review.kind == "custom" then
+    return {
+      title = review.title or "Diff review",
+      subtitle = review.subtitle,
+    }
   end
   return {
     title = "Git review",
@@ -1063,7 +1104,8 @@ function M.render(session, preferred_entry_index, opts)
   M.render_commit(session)
 end
 
-local function preview_selected(session)
+local function preview_selected(session, opts)
+  opts = opts or {}
   local row = selected_row(session)
   if not row or row.type ~= "file" then
     return
@@ -1075,7 +1117,11 @@ local function preview_selected(session)
   if row.index == session.file_queue_index then
     return
   end
-  panel_api.goto_queue_file(session, row.index, "top", { preserve_focus = true })
+  panel_api.goto_queue_file(session, row.index, "top", {
+    preserve_focus = true,
+    skip_panel_render = true,
+    defer_editable = opts.defer_editable ~= false,
+  })
 end
 
 function M.preview_selected(session)
@@ -1096,7 +1142,7 @@ function M.preview_selected(session)
     if session.disposed or not session.panel or session.panel.preview_token ~= token then
       return
     end
-    preview_selected(session)
+    preview_selected(session, { defer_editable = true })
   end, math.max(0, delay))
 end
 
@@ -1112,7 +1158,7 @@ function M.open_selected(session)
       -- Drop any debounced preview still waiting to fire.
       session.panel.preview_token = (session.panel.preview_token or 0) + 1
     end
-    preview_selected(session)
+    preview_selected(session, { defer_editable = false })
     local host = state.sessions[vim.api.nvim_get_current_tabpage()]
     if host and not host.disposed then
       session = host
@@ -1186,6 +1232,9 @@ function M.view_mode(session)
 end
 
 function M.focus_diff(session)
+  if type(session.materialize_editable_buffers) == "function" then
+    session:materialize_editable_buffers()
+  end
   if session.right_win and vim.api.nvim_win_is_valid(session.right_win) then
     vim.api.nvim_set_current_win(session.right_win)
   end

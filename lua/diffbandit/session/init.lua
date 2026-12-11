@@ -45,6 +45,46 @@ local function is_git_queue(queue)
   return queue and queue.kind == "git"
 end
 
+local function has_panel_queue(queue)
+  return queue ~= nil and (queue.kind == "git" or queue.kind == "custom")
+end
+
+local function is_active_editable(source)
+  return source ~= nil and source.editable ~= nil and source.editable.deferred ~= true
+end
+
+local function prepare_editable_side(source, defer)
+  if not (source and source.editable) then
+    return
+  end
+  local editable = source.editable
+  if editable.bufnr and vim.api.nvim_buf_is_loaded(editable.bufnr) then
+    editable.deferred = nil
+    document.refresh_source_from_editable(source)
+    return
+  end
+  local existing = editable.path and document.find_loaded_buffer(editable.path) or nil
+  if existing then
+    editable.bufnr = existing
+    editable.deferred = nil
+    document.refresh_source_from_editable(source)
+    return
+  end
+  if defer then
+    editable.bufnr = nil
+    editable.deferred = true
+    return
+  end
+  editable.deferred = nil
+  local acquired, acquire_err = document.acquire_buffer(editable)
+  if acquired then
+    document.refresh_source_from_editable(source)
+  else
+    nvim.notify_warn(tostring(acquire_err))
+    source.editable = nil
+  end
+end
+
 local function git_action_markers_enabled(queue, index)
   if not is_git_queue(queue) then
     return false
@@ -196,9 +236,9 @@ function Session.start(sources, config, opts)
   self:setup_autocmds()
   self:setup_keymaps()
   if self.file_queue and #(self.file_queue.entries or {}) > 1 then
-    -- Warm the next file once the first paint (and the editor's own
-    -- FileType/LSP work) has had its turn, so the first ]f is instant too.
-    queue_host.prefetch_neighbors(self, self.file_queue_index, 120)
+    -- Warm the next files right after first paint so the very first `j` or `]f`
+    -- is already a cache hit.
+    queue_host.prefetch_neighbors(self, self.file_queue_index, 20)
   end
 
   if self.current_chunk > 0 then
@@ -595,6 +635,19 @@ function Session:setup_autocmds()
     group = augroup,
     callback = reassert_source_maps,
   })
+  vim.api.nvim_create_autocmd("WinEnter", {
+    group = augroup,
+    callback = function()
+      if self.disposed or self.replacing_sources or self.materializing_editable then
+        return
+      end
+      local win = vim.api.nvim_get_current_win()
+      if (win == self.left_win and self.left and self.left.editable and self.left.editable.deferred)
+          or (win == self.right_win and self.right and self.right.editable and self.right.editable.deferred) then
+        self:materialize_editable_buffers()
+      end
+    end,
+  })
 
   for _, side in ipairs({ "left", "right" }) do
     local source = self[side]
@@ -864,11 +917,11 @@ function Session:setup_keymaps()
       end, "Commits", "Focus the Git log (opening it if hidden)")
     end
   end
-  if is_git and panel_keys.toggle_panel then
+  if has_panel_queue(self.file_queue) and panel_keys.toggle_panel then
     for _, buf in ipairs({ self.left_buf, self.right_buf }) do
       map(buf, panel_keys.toggle_panel, function()
         self:toggle_commit_panel()
-      end, "Panel", "Show or hide the commit panel")
+      end, "Panel", "Show or hide the file panel")
     end
     self:map_panel_toggle()
   end
@@ -897,6 +950,9 @@ function Session:key_help_notes()
     rows[#rows + 1] = { keys = "h3/5", desc = "Hunk 3 of 5 (h-/5: cursor is between hunks)" }
     rows[#rows + 1] = { keys = "M A D R ??", desc = "Git status of this file (?? untracked)" }
     rows[#rows + 1] = { keys = "1/5", desc = "Hunks of this file that are staged" }
+  elseif self.file_queue and self.file_queue.kind == "custom" then
+    rows[#rows + 1] = { keys = "2/6", desc = "File 2 of 6 in the queue" }
+    rows[#rows + 1] = { keys = "h3/5", desc = "Hunk 3 of 5 (h-/5: cursor is between hunks)" }
   else
     rows[#rows + 1] = { keys = "h3/5", desc = "Hunk 3 of 5 (h-/5: cursor is between hunks)" }
   end
@@ -1547,8 +1603,11 @@ function Session:dispose()
   end
   -- Scratch panes kept alive for quickfix jumps (see source_scratch_bufhidden).
   if self:follows_quickfix() then
-    local scratch = { self.left_buf }
-    if not (self.right and self.right.editable) then
+    local scratch = {}
+    if not is_active_editable(self.left) then
+      scratch[#scratch + 1] = self.left_buf
+    end
+    if not is_active_editable(self.right) then
       scratch[#scratch + 1] = self.right_buf
     end
     for _, buf in ipairs(scratch) do
@@ -1833,27 +1892,39 @@ local function clear_active_position(self)
   self:rerender_for_viewport()
 end
 
+function Session:has_deferred_editable()
+  return (self.left and self.left.editable and self.left.editable.deferred == true)
+    or (self.right and self.right.editable and self.right.editable.deferred == true)
+end
+
+function Session:materialize_editable_buffers()
+  if self.disposed or self.materializing_editable or not self:has_deferred_editable() then
+    return false
+  end
+  self.materializing_editable = true
+  local ok = pcall(function()
+    self:replace_sources({ left = self.left, right = self.right }, {
+      preserve_view = true,
+      chunk_position = "preserve",
+      defer_editable = false,
+    })
+  end)
+  self.materializing_editable = false
+  return ok
+end
+
 function Session:replace_sources(sources, opts)
   opts = opts or {}
   self:clear_keymaps()
-  if sources and sources.left and sources.left.editable then
-    local acquired, acquire_err = document.acquire_buffer(sources.left.editable)
-    if acquired then
-      document.refresh_source_from_editable(sources.left)
-    else
-      nvim.notify_warn(tostring(acquire_err))
-      sources.left.editable = nil
-    end
-  end
-  if sources and sources.right and sources.right.editable then
-    local acquired, acquire_err = document.acquire_buffer(sources.right.editable)
-    if acquired then
-      document.refresh_source_from_editable(sources.right)
-    else
-      nvim.notify_warn(tostring(acquire_err))
-      sources.right.editable = nil
-    end
-  end
+  local old_left_editable = self.left and self.left.editable
+  local old_left_active = self.preserve_left_buffer_lines == true
+  local old_left_buf = self.left_buf
+  local old_right_editable = self.right and self.right.editable
+  local old_right_active = self.preserve_right_buffer_lines == true
+  local old_right_buf = self.right_buf
+  local defer = opts.defer_editable == true
+  prepare_editable_side(sources and sources.left, defer)
+  prepare_editable_side(sources and sources.right, defer)
   local preserve_view = opts.preserve_view == true
   local preserved_left_topline = preserve_view and get_win_view_topline(self.left_win) or nil
   local preserved_right_topline = preserve_view and get_win_view_topline(self.right_win) or nil
@@ -1894,31 +1965,28 @@ function Session:replace_sources(sources, opts)
   end
   self.chunk_not_reached = false
 
-  local old_left_editable = self.left and self.left.editable
-  local old_left_buf = self.left_buf
-  local old_right_editable = self.right and self.right.editable
-  local old_right_buf = self.right_buf
   local previous_replacing_sources = self.replacing_sources
   self.replacing_sources = true
   self.left = sources.left
   self.right = sources.right
-  self.preserve_left_buffer_lines = self.left.editable ~= nil
-  self.preserve_right_buffer_lines = self.right.editable ~= nil
-  self.suppress_right_context_highlights = self.right.editable ~= nil
+  local new_left_active = is_active_editable(self.left)
+  local new_right_active = is_active_editable(self.right)
+  self.preserve_left_buffer_lines = new_left_active
+  self.preserve_right_buffer_lines = new_right_active
+  self.suppress_right_context_highlights = new_right_active
 
-  if self.left.editable and self.left.editable.bufnr and self.left.editable.bufnr ~= self.left_buf then
+  if new_left_active and self.left.editable.bufnr and self.left.editable.bufnr ~= self.left_buf then
     self.left_buf = self.left.editable.bufnr
     if self.left_win and vim.api.nvim_win_is_valid(self.left_win) then
       vim.api.nvim_win_set_buf(self.left_win, self.left_buf)
       session_layout.apply_left_source_window_options(self)
     end
-  elseif not self.left.editable and old_left_editable then
+  elseif not new_left_active and old_left_active then
     self.left_buf = vim.api.nvim_create_buf(false, true)
     set_buffer_options(self.left_buf, {
       buftype = "nofile",
       swapfile = false,
       modifiable = false,
-      filetype = self.left.filetype,
     })
     if self.left_win and vim.api.nvim_win_is_valid(self.left_win) then
       vim.api.nvim_win_set_buf(self.left_win, self.left_buf)
@@ -1928,10 +1996,14 @@ function Session:replace_sources(sources, opts)
   end
   if old_left_buf ~= self.left_buf then
     self:clear_buffer_paint_namespaces(old_left_buf)
-    document.cleanup_created_buffer(old_left_editable)
+    if old_left_active and old_left_editable ~= self.left.editable then
+      document.cleanup_created_buffer(old_left_editable)
+    elseif not old_left_active and vim.api.nvim_buf_is_valid(old_left_buf) then
+      pcall(vim.api.nvim_buf_delete, old_left_buf, { force = true })
+    end
   end
 
-  if self.right.editable and self.right.editable.bufnr and self.right.editable.bufnr ~= self.right_buf then
+  if new_right_active and self.right.editable.bufnr and self.right.editable.bufnr ~= self.right_buf then
     self.right_buf = self.right.editable.bufnr
     if self.right_win and vim.api.nvim_win_is_valid(self.right_win) then
       vim.api.nvim_win_set_buf(self.right_win, self.right_buf)
@@ -1940,13 +2012,12 @@ function Session:replace_sources(sources, opts)
       -- screen rows from its gutters).
       session_layout.apply_right_source_window_options(self)
     end
-  elseif not self.right.editable and old_right_editable then
+  elseif not new_right_active and old_right_active then
     self.right_buf = vim.api.nvim_create_buf(false, true)
     set_buffer_options(self.right_buf, {
       buftype = "nofile",
       swapfile = false,
-      modifiable = true,
-      filetype = self.right.filetype,
+      modifiable = false,
     })
     if self.right_win and vim.api.nvim_win_is_valid(self.right_win) then
       vim.api.nvim_win_set_buf(self.right_win, self.right_buf)
@@ -1958,31 +2029,33 @@ function Session:replace_sources(sources, opts)
     -- Detached right buffers (esp. editable worktree files) must not keep
     -- DiffBandit band/sign marks after the session moves on.
     self:clear_buffer_paint_namespaces(old_right_buf)
-    document.cleanup_created_buffer(old_right_editable)
-    -- A scratch pane kept alive for quickfix jumps no longer wipes itself.
-    if not old_right_editable and vim.api.nvim_buf_is_valid(old_right_buf) then
+    if old_right_active and old_right_editable ~= self.right.editable then
+      document.cleanup_created_buffer(old_right_editable)
+    elseif not old_right_active and vim.api.nvim_buf_is_valid(old_right_buf) then
+      -- A scratch pane kept alive for quickfix jumps no longer wipes itself.
       pcall(vim.api.nvim_buf_delete, old_right_buf, { force = true })
     end
   end
   session_layout.name_source_buffers(self)
   self.replacing_sources = previous_replacing_sources
-  apply_document_model(self, model, not same_document)
+  apply_document_model(self, model, not same_document or old_left_buf ~= self.left_buf or old_right_buf ~= self.right_buf)
   self.current_chunk = opts.chunk_position == "top" and 0 or (view.chunks[1] and 1 or 0)
   assign_pane_metrics(self, sources, view)
   self:reset_pending_file_boundary()
   self.staged_chunk_states = actions.staged_chunk_states(self)
 
   set_buffer_options(self.left_buf, {
-    filetype = self.left.filetype,
-    modifiable = self.left.editable ~= nil,
+    modifiable = new_left_active,
   })
-  set_buffer_options(self.right_buf, { filetype = self.right.filetype, modifiable = true })
-  if self.left.editable then
+  set_buffer_options(self.right_buf, {
+    modifiable = new_right_active,
+  })
+  if new_left_active then
     document.ensure_language_features(self.left_buf, self.left.filetype)
   else
     document.ensure_syntax_features(self.left_buf, self.left.filetype)
   end
-  if self.right.editable then
+  if new_right_active then
     document.ensure_language_features(self.right_buf, self.right.filetype)
   else
     document.ensure_syntax_features(self.right_buf, self.right.filetype)
@@ -2302,7 +2375,10 @@ function Session:goto_queue_file(index, chunk_position, opts)
 
   queue_host.set_index(self, resolved_index)
   local focused_win = opts.preserve_focus and vim.api.nvim_get_current_win() or nil
-  local ok, replace_err = self:replace_sources(sources, { chunk_position = chunk_position })
+  local ok, replace_err = self:replace_sources(sources, {
+    chunk_position = chunk_position,
+    defer_editable = opts.defer_editable,
+  })
   if not ok then
     nvim.notify_error(replace_err)
     return false
@@ -2311,7 +2387,7 @@ function Session:goto_queue_file(index, chunk_position, opts)
   -- queue and index before navigating, so the current entry is not a baseline.
   self:sync_emitted_file(queue_host.current_entry(self))
   actions.note_file_shown(self)
-  if self.panel and not opts.skip_panel_render then
+  if self.panel and (not opts.skip_panel_render or resolved_index ~= index) then
     panel_mod.render(self, resolved_index)
   end
   self:prefetch_queue_neighbors(resolved_index)
@@ -2499,8 +2575,8 @@ end
 
 function Session:show_commit_panel(opts)
   opts = opts or {}
-  if not self.file_queue or self.file_queue.kind ~= "git" then
-    nvim.notify_info("commit panel is only available for Git diff sessions")
+  if not has_panel_queue(self.file_queue) then
+    nvim.notify_info("file panel is only available for multi-file diff sessions")
     return false
   end
   self:ensure_panel_buffers()
@@ -2529,12 +2605,15 @@ function Session:show_commit_panel(opts)
   self:map_panel_toggle()
   self:resize_layout()
   panel_mod.focus_nav(self)
+  if self.file_queue and #(self.file_queue.entries or {}) > 1 then
+    self:prefetch_queue_neighbors(self.file_queue_index or self.file_queue.index or 1)
+  end
   return true
 end
 
 function Session:focus_commit_panel_for_current_file()
-  if not self.file_queue or self.file_queue.kind ~= "git" then
-    nvim.notify_info("commit panel is only available for Git diff sessions")
+  if not has_panel_queue(self.file_queue) then
+    nvim.notify_info("file panel is only available for multi-file diff sessions")
     return false
   end
   local index = self.file_queue_index or self.file_queue.index or 1
@@ -2555,7 +2634,7 @@ end
 function Session:map_panel_toggle()
   local key = config_mod.section(self.config, "git", "panel", "keys").toggle_panel
   local panel = self.panel
-  if not (key and panel and self.file_queue and self.file_queue.kind == "git") then
+  if not (key and panel and has_panel_queue(self.file_queue)) then
     return
   end
   for _, buf in ipairs({ panel.nav_buf, panel.commit_buf }) do
@@ -2895,6 +2974,7 @@ for method, action in pairs({
   undo_action = "undo",
 }) do
   Session[method] = function(self, ...)
+    self:materialize_editable_buffers()
     self:after_git_action(notify_action_result(actions[action](self, ...)))
   end
 end

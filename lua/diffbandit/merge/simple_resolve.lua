@@ -24,6 +24,7 @@
 local diff = require("diffbandit.diff")
 local text = require("diffbandit.util.text")
 local word_diff = require("diffbandit.diff.word_diff")
+local native = require("diffbandit.native")
 
 local M = {}
 
@@ -135,6 +136,10 @@ end
 --- text or nil.
 function M.resolve_text(left, base, right, opts)
   opts = opts or {}
+  local api = native.get()
+  if api then
+    return api.resolve_text(left or "", base or "", right or "", opts)
+  end
   local resolved = try_policy(left, base, right, "default")
   if resolved == nil and opts.ignore_whitespace ~= false then
     resolved = try_policy(left, base, right, "ignore_whitespace")

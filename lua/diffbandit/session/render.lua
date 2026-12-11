@@ -259,7 +259,7 @@ local function write_source_text(self, left_lines, right_lines)
       and (self.written_left_lines ~= left_lines or self.written_left_buf ~= self.left_buf) then
     set_buffer_options(self.left_buf, { modifiable = true })
     vim.api.nvim_buf_set_lines(self.left_buf, 0, -1, false, left_lines)
-    set_buffer_options(self.left_buf, { modifiable = self.left.editable ~= nil })
+    set_buffer_options(self.left_buf, { modifiable = self.preserve_left_buffer_lines })
     self.written_left_lines = left_lines
     self.written_left_buf = self.left_buf
   end
@@ -267,7 +267,7 @@ local function write_source_text(self, left_lines, right_lines)
       and (self.written_right_lines ~= right_lines or self.written_right_buf ~= self.right_buf) then
     set_buffer_options(self.right_buf, { modifiable = true })
     vim.api.nvim_buf_set_lines(self.right_buf, 0, -1, false, right_lines)
-    set_buffer_options(self.right_buf, { modifiable = self.right.editable ~= nil })
+    set_buffer_options(self.right_buf, { modifiable = self.preserve_right_buffer_lines })
     self.written_right_lines = right_lines
     self.written_right_buf = self.right_buf
   end

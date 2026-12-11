@@ -89,10 +89,10 @@ end
 -- Name the non-editable source panes after their sources. Editable right
 -- panes are the real file buffer and keep their own name.
 function M.name_source_buffers(session)
-  if session.left and not session.left.editable then
+  if session.left and (not session.left.editable or session.left.editable.deferred) then
     set_scratch_name(session.left_buf, source_buffer_name(session.left, "left"))
   end
-  if session.right and not session.right.editable then
+  if session.right and (not session.right.editable or session.right.editable.deferred) then
     set_scratch_name(session.right_buf, source_buffer_name(session.right, "right"))
   end
 end

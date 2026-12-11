@@ -328,11 +328,80 @@ local function disable_buffer_diagnostics(bufnr)
   end
 end
 
+local warmed_syntax = {}
+
+--- Pre-load the Treesitter parser and compiled highlights query for `filetype`
+--- during background prefetch so the first preview of that filetype doesn't
+--- stall compiling queries synchronously.
+function M.warm_syntax(filetype)
+  if type(filetype) ~= "string" or filetype == "" or warmed_syntax[filetype] then
+    return
+  end
+  warmed_syntax[filetype] = true
+  local ts = vim.treesitter
+  if not ts then
+    return
+  end
+  local lang = ts.language and ts.language.get_lang and ts.language.get_lang(filetype) or filetype
+  if not lang or lang == "" then
+    return
+  end
+  if ts.language and ts.language.add and pcall(ts.language.add, lang) then
+    if ts.query and ts.query.get then
+      pcall(ts.query.get, lang, "highlights")
+      pcall(ts.query.get, lang, "injections")
+    end
+  end
+end
+
+local function set_filetype_silent(bufnr, filetype)
+  if vim.api.nvim_get_option_value("filetype", { buf = bufnr }) == filetype then
+    return
+  end
+  local saved = vim.o.eventignore
+  vim.o.eventignore = "FileType"
+  pcall(vim.api.nvim_set_option_value, "filetype", filetype, { buf = bufnr })
+  vim.o.eventignore = saved
+end
+
+local function set_nofile_syntax(bufnr, filetype)
+  filetype = filetype or ""
+  local current = vim.api.nvim_get_option_value("filetype", { buf = bufnr })
+  local ts = vim.treesitter
+  local ts_active = ts and ts.highlighter and ts.highlighter.active and ts.highlighter.active[bufnr] ~= nil
+  if current == filetype and (filetype == "" or ts_active or vim.api.nvim_get_option_value("syntax", { buf = bufnr }) == filetype) then
+    return
+  end
+  if filetype == "" then
+    if ts and ts.stop then
+      pcall(ts.stop, bufnr)
+    end
+    set_filetype_silent(bufnr, "")
+    pcall(vim.api.nvim_set_option_value, "syntax", "", { buf = bufnr })
+    return
+  end
+  local lang = ts and ts.language and ts.language.get_lang and ts.language.get_lang(filetype) or filetype
+  if lang and ts and ts.start and pcall(ts.start, bufnr, lang) then
+    warmed_syntax[filetype] = true
+    set_filetype_silent(bufnr, filetype)
+    return
+  end
+  if ts and ts.stop then
+    pcall(ts.stop, bufnr)
+  end
+  set_filetype_silent(bufnr, filetype)
+  pcall(vim.api.nvim_set_option_value, "syntax", filetype, { buf = bufnr })
+end
+
 function M.ensure_syntax_features(bufnr, filetype)
   if not (bufnr and vim.api.nvim_buf_is_valid(bufnr)) then
     return
   end
-  set_filetype_if_needed(bufnr, filetype)
+  if vim.api.nvim_get_option_value("buftype", { buf = bufnr }) == "nofile" then
+    set_nofile_syntax(bufnr, filetype)
+  else
+    set_filetype_if_needed(bufnr, filetype)
+  end
   disable_buffer_diagnostics(bufnr)
 end
 

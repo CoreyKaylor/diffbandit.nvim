@@ -35,7 +35,13 @@ function M.set_buffer_options(buf, opts)
   end
   for key, value in pairs(opts or {}) do
     if value ~= nil then
-      vim.api.nvim_set_option_value(key, value, { buf = buf })
+      if key == "filetype" then
+        if vim.api.nvim_get_option_value(key, { buf = buf }) ~= value then
+          vim.api.nvim_set_option_value(key, value, { buf = buf })
+        end
+      else
+        vim.api.nvim_set_option_value(key, value, { buf = buf })
+      end
     end
   end
 end

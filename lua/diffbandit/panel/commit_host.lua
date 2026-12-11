@@ -34,6 +34,9 @@ function CommitPanel.start(config, queue, opts)
 
   self:show_commit_panel()
   state.register_panel(self)
+  if queue and #(queue.entries or {}) > 0 then
+    queue_host.prefetch_neighbors(self, 0, 20)
+  end
   return self
 end
 

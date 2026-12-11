@@ -219,6 +219,26 @@ function M.build(session)
       status,
       staged,
     }), " ")
+  elseif session and session.file_queue and session.file_queue.kind == "custom" then
+    local review = ((session.file_queue.opts or {}).review or {})
+    local file_pos = file_position(session) or "0/0"
+    local hunk_pos = hunk_position(session)
+    local status = entry_status(session)
+    if review.title and review.title ~= "" then
+      center_parts[#center_parts + 1] = review.title
+    end
+    center_parts[#center_parts + 1] = icons.file .. " " .. file_pos
+    center_parts[#center_parts + 1] = icons.hunk .. " " .. hunk_pos
+    if status and status ~= "" then
+      center_parts[#center_parts + 1] = status
+    end
+    center_compact = table.concat(vim.tbl_filter(function(part)
+      return part and part ~= ""
+    end, {
+      file_pos,
+      "h" .. hunk_pos,
+      status,
+    }), " ")
   else
     local hunk_pos = hunk_position(session)
     center_parts[#center_parts + 1] = icons.hunk .. " " .. hunk_pos

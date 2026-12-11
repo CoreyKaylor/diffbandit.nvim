@@ -27,6 +27,8 @@ local events = require("diffbandit.events")
 
 local M = {}
 
+M.engine = require("diffbandit.engine")
+
 local function configure_theme_refresh(config)
   if state.theme_augroup then
     pcall(vim.api.nvim_del_augroup_by_id, state.theme_augroup)
@@ -990,7 +992,9 @@ function M.commit_panel(opts)
   end
 
   local existing = current_session()
-  if existing and existing.file_queue and existing.file_queue.kind == "git" and type(existing.toggle_commit_panel) == "function" then
+  if existing and existing.file_queue
+      and (existing.file_queue.kind == "git" or existing.file_queue.kind == "custom")
+      and type(existing.toggle_commit_panel) == "function" then
     return existing:toggle_commit_panel()
   end
 
@@ -1040,6 +1044,317 @@ function M.git_panel(opts)
     chunk_position = "top",
     panel = true,
     panel_initial_selection = queue.index,
+  })
+end
+
+local function join_root(root, path)
+  if type(path) ~= "string" or path == "" then
+    return nil
+  end
+  if not root or root == "" or document.is_absolute_path(path) then
+    return path
+  end
+  return root:gsub("[/\\]+$", "") .. "/" .. path:gsub("^[/\\]+", "")
+end
+
+local function normalize_custom_entries(files)
+  local entries = {}
+  for i, item in ipairs(files or {}) do
+    if type(item) == "string" and item ~= "" then
+      entries[#entries + 1] = {
+        path = item,
+        status = "M",
+        actions_enabled = false,
+      }
+    elseif type(item) == "table" and type(item.path) == "string" and item.path ~= "" then
+      local entry = vim.tbl_extend("force", {}, item)
+      entry.status = entry.status or "M"
+      entry.actions_enabled = false
+      entries[#entries + 1] = entry
+    else
+      return nil, string.format("open_queue: invalid file entry at index %d", i)
+    end
+  end
+  return entries, nil
+end
+
+local function resolve_custom_index(entries, index, root)
+  if type(index) == "number" then
+    local n = math.floor(index)
+    if n >= 1 and n <= #entries then
+      return n
+    end
+    return 1
+  end
+  if type(index) == "string" and index ~= "" then
+    local rel = root and git_mod.relpath(root, index) or nil
+    for i, entry in ipairs(entries) do
+      if entry.path == index or entry.old_path == index or (rel and (entry.path == rel or entry.old_path == rel)) then
+        return i
+      end
+    end
+  end
+  return 1
+end
+
+local function apply_side_overrides(source, side)
+  if not source or type(side) ~= "table" then
+    return source
+  end
+  if side.filetype ~= nil then
+    source.filetype = side.filetype
+  end
+  if side.ref_label ~= nil then
+    source.ref_label = side.ref_label
+  end
+  if side.label ~= nil then
+    source.label = side.label
+  end
+  return source
+end
+
+local function build_disk_source(path, label, editable, encoding, config)
+  local uv = vim.uv or vim.loop
+  if editable then
+    local exists = uv.fs_stat(path) ~= nil or document.find_loaded_buffer(path) ~= nil
+    if exists then
+      return document.source_from_file_or_buffer(path, label, {
+        editable = { target = "file" },
+      }, function()
+        return source_mod.from_file(path, label, config, encoding)
+      end)
+    end
+    local source = source_mod.from_lines({}, path, label, {
+      missing_on_disk = true,
+    })
+    source.editable = {
+      target = "file",
+      path = document.normalize_path(path) or path,
+    }
+    return source, nil
+  end
+  return source_mod.from_disk(path, label, config, encoding)
+end
+
+local function resolve_custom_side(side, entry, side_name, spec, config)
+  local default_label = entry.label or entry.path
+  local default_editable = (side_name == "right") and (spec.read_only ~= true)
+
+  if side == nil then
+    return source_mod.from_lines({}, entry.path, default_label, {
+      empty_reason = string.format("missing on %s", side_name),
+    }), nil
+  end
+
+  if type(side) == "string" then
+    if side == "disk" then
+      local abs = join_root(spec.root, entry.path)
+      return build_disk_source(abs, default_label, default_editable, nil, config)
+    end
+    return source_mod.from_text(side, entry.path, default_label), nil
+  end
+
+  if type(side) ~= "table" then
+    return nil, string.format("open_queue: unsupported %s side (%s)", side_name, type(side))
+  end
+
+  local label = side.label or default_label
+  local want_editable
+  if side.editable ~= nil then
+    want_editable = side.editable == true
+  else
+    want_editable = default_editable
+  end
+
+  if side.bufnr ~= nil then
+    local bufnr = tonumber(side.bufnr)
+    if not (bufnr and vim.api.nvim_buf_is_valid(bufnr)) then
+      return nil, string.format("open_queue: invalid buffer %s", tostring(side.bufnr))
+    end
+    local buf_path = vim.api.nvim_buf_get_name(bufnr)
+    local meta = nil
+    if want_editable then
+      local normalized = buf_path ~= "" and document.normalize_path(buf_path) or nil
+      meta = {
+        editable = {
+          target = "file",
+          bufnr = bufnr,
+          path = normalized,
+          disk_snapshot = normalized and document.disk_text(normalized) or nil,
+        },
+      }
+    end
+    local source = document.source_from_buffer(bufnr, label, meta)
+    return apply_side_overrides(source, side), nil
+  end
+
+  if side.disk == true or (side.text == nil and side.lines == nil and type(side.path) == "string") then
+    local raw_path = side.path or entry.path
+    local abs = join_root(spec.root, raw_path)
+    local source, err = build_disk_source(abs, label, want_editable, side.encoding, config)
+    return apply_side_overrides(source, side), err
+  end
+
+  if side.text ~= nil then
+    local source = source_mod.from_text(side.text, side.path or entry.path, label, side.metadata)
+    return apply_side_overrides(source, side), nil
+  end
+
+  if side.lines ~= nil then
+    local source = source_mod.from_lines(side.lines, side.path or entry.path, label, side.metadata, side.format)
+    return apply_side_overrides(source, side), nil
+  end
+
+  return nil, string.format("open_queue: %s side table must specify disk, path, bufnr, text, or lines", side_name)
+end
+
+-- Open DiffBandit over an arbitrary caller-supplied file queue without any
+-- Git/jj invocation. Intended for external VCS plugins (e.g. vcsigns.nvim) and
+-- custom review workflows.
+--
+-- spec:
+--   files       (required) non-empty list of paths or { path, status?, old_path?, label?, ... }
+--   load        (required) function(entry, index) -> { left = side, right = side } | nil, err
+--                          where side is "disk", a raw string, nil, or a table:
+--                            { disk = true, path?, editable?, label?, ref_label?, encoding? }
+--                            { path = ..., editable?, label?, ref_label?, encoding? }
+--                            { bufnr = N, editable?, label?, ref_label? }
+--                            { text = "...", path?, label?, ref_label?, filetype? }
+--                            { lines = {...}, path?, label?, ref_label?, filetype?, format? }
+--   root        (optional) base directory for relative paths and goto_file()
+--   index       (optional) initial 1-based index or matching path (default 1)
+--   title       (optional) panel/status title (default "Diff")
+--   subtitle    (optional) panel subtitle
+--   panel       (optional) show the file panel on start (default #files > 1)
+--   read_only   (optional) disable default right-side editing for disk/buffer sides
+--   cache       (optional) cache loaded sources across file switches (default true)
+--   on_refresh  (optional) function(queue) -> new_files? | false, err
+--   vcs         (optional) informational VCS label exposed by get_session()
+--   chunk_position (optional) initial hunk alignment (default "top")
+function M.open_queue(spec)
+  if type(spec) ~= "table" then
+    return nil, "open_queue: spec table required"
+  end
+  if type(spec.files) ~= "table" or #spec.files == 0 then
+    return nil, "open_queue: non-empty files list required"
+  end
+  if type(spec.load) ~= "function" then
+    return nil, "open_queue: load(entry, index) callback required"
+  end
+
+  local entries, entries_err = normalize_custom_entries(spec.files)
+  if not entries then
+    return nil, entries_err
+  end
+
+  local config = state.get_config()
+  ensure_highlights(config)
+
+  local use_cache = spec.cache ~= false
+  local root = spec.root and document.normalize_path(spec.root) or nil
+  local start_index = resolve_custom_index(entries, spec.index, root)
+
+  local queue = {
+    kind = "custom",
+    vcs = spec.vcs,
+    root = root,
+    entries = entries,
+    index = start_index,
+    source_cache = use_cache and {} or nil,
+    opts = {
+      read_only = spec.read_only == true,
+      review = {
+        kind = "custom",
+        title = spec.title or "Diff",
+        subtitle = spec.subtitle,
+      },
+    },
+  }
+
+  queue.load = function(index)
+    local entry = queue.entries[index]
+    if not entry then
+      return nil, "invalid file index"
+    end
+    if use_cache and queue.source_cache and queue.source_cache[index] then
+      return queue.source_cache[index], nil
+    end
+    local ok, raw, load_err = pcall(spec.load, entry, index)
+    if not ok then
+      return nil, tostring(raw)
+    end
+    if not raw then
+      return nil, load_err or ("unable to load " .. tostring(entry.path))
+    end
+    if type(raw) ~= "table" then
+      return nil, "open_queue: load callback must return a { left = ..., right = ... } table"
+    end
+    local left_source, left_err = resolve_custom_side(raw.left, entry, "left", spec, config)
+    if not left_source then
+      return nil, left_err
+    end
+    local right_source, right_err = resolve_custom_side(raw.right, entry, "right", spec, config)
+    if not right_source then
+      return nil, right_err
+    end
+    -- Avoid sharing one live editable buffer across both panes simultaneously.
+    if left_source.editable and right_source.editable then
+      local left_path = left_source.editable.path
+      local right_path = right_source.editable.path
+      local same_buf = left_source.editable.bufnr and left_source.editable.bufnr == right_source.editable.bufnr
+      local same_path = left_path and right_path and left_path == right_path
+      if same_buf or same_path then
+        left_source.editable = nil
+      end
+    end
+    local pair = { left = left_source, right = right_source }
+    if use_cache then
+      queue.source_cache = queue.source_cache or {}
+      queue.source_cache[index] = pair
+    end
+    return pair, nil
+  end
+
+  if type(spec.on_refresh) == "function" then
+    queue.refresh = function()
+      local ok, refreshed, err = pcall(spec.on_refresh, queue)
+      if not ok then
+        return false, tostring(refreshed)
+      end
+      if refreshed == false then
+        return false, err
+      end
+      if type(refreshed) == "table" then
+        local next_entries, next_err = normalize_custom_entries(refreshed)
+        if not next_entries then
+          return false, next_err
+        end
+        queue.entries = next_entries
+      end
+      if use_cache then
+        queue.source_cache = {}
+      end
+      return true, nil
+    end
+  end
+
+  local loaded, load_err = load_queue_entry(queue, start_index, 1)
+  if not loaded then
+    return nil, load_err
+  end
+
+  local open_panel = spec.panel
+  if open_panel == nil then
+    open_panel = #queue.entries > 1
+  end
+
+  return start_session(loaded.left, loaded.right, {
+    queue = queue,
+    chunk_position = spec.chunk_position or "top",
+    panel = open_panel,
+    panel_mode = "review",
+    panel_initial_selection = queue.index,
+    panel_details = require("diffbandit.panel").review_details(queue),
   })
 end
 

@@ -312,6 +312,76 @@ do
   assert_eq(reused.cache_hit, true, "prefetched neighbor should be a store hit")
 end
 
+-- Real Session:goto_queue_file on an editable prefetched neighbor must still hit
+-- the cache even though acquire_buffer loads the file for the first time.
+do
+  local repo = make_git_repo()
+  write_repo_file(repo, "a.txt", { "a-base" })
+  write_repo_file(repo, "b.txt", { "b-base" })
+  write_repo_file(repo, "c.txt", { "c-base" })
+  commit_baseline(repo)
+  write_repo_file(repo, "a.txt", { "a-new" })
+  write_repo_file(repo, "b.txt", { "b-new" })
+  write_repo_file(repo, "c.txt", { "c-new" })
+
+  local queue = assert((git_mod.queue({ root = repo, mode = "unstaged" }, config.git)))
+  local loaded = assert((select(1, queue.load(1))))
+  local session = assert((Session.start({ left = loaded.left, right = loaded.right }, config, {
+    queue = queue,
+    chunk_position = "top",
+    panel = true,
+    panel_initial_selection = 1,
+  })))
+  local ready = vim.wait(600, function()
+    local next_entry = queue.source_cache[2]
+    return next_entry and next_entry.document and next_entry.document.view ~= nil
+  end, 10)
+  assert_eq(ready, true, "session should prefetch neighbor 2 in background")
+
+  local hit_count, restore_hit = spy_compute()
+  local ok = session:goto_queue_file(2, "top", {
+    preserve_focus = true,
+    skip_panel_render = true,
+    defer_editable = true,
+  })
+  restore_hit()
+  assert_eq(ok, true, "goto_queue_file to prefetched neighbor should succeed")
+  assert_eq(hit_count.n, 0, "goto_queue_file should reuse prefetched document on panel preview")
+  assert_eq(session.document_model and session.document_model.cache_hit, true,
+    "prefetched editable neighbor should be a cache hit on arrival")
+  assert_eq(session.right.editable and session.right.editable.deferred, true,
+    "panel preview defers bufload for unloaded editable files")
+  assert_eq(vim.api.nvim_buf_get_lines(session.right_buf, 0, 1, false)[1], "b-new",
+    "deferred preview displays the right file lines")
+
+  -- Entering the right pane materializes the real editable file buffer.
+  require("diffbandit.panel").focus_diff(session)
+  assert_eq(session.right.editable and session.right.editable.deferred, nil,
+    "focusing the diff pane materializes the deferred editable buffer")
+  assert_eq(vim.bo[session.right_buf].buftype, "", "materialized right pane is a real file buffer")
+  assert_eq(vim.bo[session.right_buf].modifiable, true, "materialized right pane is modifiable")
+  assert_eq(vim.api.nvim_buf_get_lines(session.right_buf, 0, 1, false)[1], "b-new",
+    "materialized right pane preserves the file contents")
+
+  -- Pre-loaded buffers with unsaved edits attach immediately even during panel preview.
+  local c_path = repo .. "/c.txt"
+  local c_buf = vim.fn.bufadd(c_path)
+  vim.fn.bufload(c_buf)
+  vim.api.nvim_buf_set_lines(c_buf, 0, -1, false, { "c-unsaved" })
+  assert_eq(session:goto_queue_file(3, "top", {
+    preserve_focus = true,
+    skip_panel_render = true,
+    defer_editable = true,
+  }), true, "previewing an already-loaded file succeeds")
+  assert_eq(session.right_buf, c_buf, "already-loaded buffer attaches immediately without deferring")
+  assert_eq(session.right.editable and session.right.editable.deferred, nil,
+    "already-loaded buffer is not marked deferred")
+  assert_eq(vim.api.nvim_buf_get_lines(session.right_buf, 0, 1, false)[1], "c-unsaved",
+    "already-loaded buffer shows unsaved edits in preview")
+  session:close()
+  pcall(vim.api.nvim_buf_delete, c_buf, { force = true })
+end
+
 -- Cancelled prefetch token does not start later neighbor work.
 do
   local repo = make_git_repo()

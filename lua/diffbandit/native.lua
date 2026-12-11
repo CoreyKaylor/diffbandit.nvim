@@ -1,0 +1,624 @@
+-- Optional LuaJIT FFI loader for the native Rust `libdiffbandit_ffi` core.
+--
+-- When available, accelerates IntelliJ line/word diffing, simple 3-way conflict
+-- resolution, and Kitty bezier ribbon rasterization/compression with zero API
+-- differences from the pure-Lua fallback.
+--
+-- Discovery order:
+--   1. `vim.env.DIFFBANDIT_FFI_LIB` or `vim.g.diffbandit_ffi_lib`
+--   2. `<plugin_root>/lib/libdiffbandit_ffi.<ext>`
+--   3. `<plugin_root>/target/release/libdiffbandit_ffi.<ext>`
+--   4. `<plugin_root>/../diffbandit/target/release/libdiffbandit_ffi.<ext>` (sibling dev workspace)
+--   5. System library path (`diffbandit_ffi`)
+--
+-- Set `vim.env.DIFFBANDIT_NATIVE = "0"` or `vim.g.diffbandit_native = false` to
+-- force the pure-Lua implementation.
+
+local M = {}
+
+local ABI_VERSION = 1
+
+local cdef_installed = false
+local cached_loaded = false
+local cached_api = nil
+local cached_path = nil
+
+local function lib_filename()
+  if vim.fn.has("mac") == 1 then
+    return "libdiffbandit_ffi.dylib"
+  elseif vim.fn.has("win32") == 1 then
+    return "diffbandit_ffi.dll"
+  end
+  return "libdiffbandit_ffi.so"
+end
+
+local function plugin_root()
+  local source = debug.getinfo(1, "S").source
+  if type(source) ~= "string" or source:sub(1, 1) ~= "@" then
+    return nil
+  end
+  local path = source:sub(2)
+  local uv = vim.uv or vim.loop
+  if uv and uv.fs_realpath then
+    path = uv.fs_realpath(path) or path
+  end
+  -- .../lua/diffbandit/native.lua -> plugin root
+  return vim.fn.fnamemodify(path, ":p:h:h:h")
+end
+
+local function disabled()
+  if vim.env.DIFFBANDIT_NATIVE == "0" or vim.env.DIFFBANDIT_NATIVE == "false" then
+    return true
+  end
+  if vim.g.diffbandit_native == false then
+    return true
+  end
+  return false
+end
+
+local function install_cdef(ffi)
+  if cdef_installed then
+    return
+  end
+  ffi.cdef([[
+typedef struct {
+    const uint8_t *ptr;
+    size_t len;
+} DbSlice;
+
+typedef struct {
+    uint32_t start1;
+    uint32_t end1;
+    uint32_t start2;
+    uint32_t end2;
+} DbRange;
+
+typedef struct {
+    const DbRange *ranges;
+    size_t len;
+} DbRangesResult;
+
+typedef struct {
+    uint32_t kind;
+    uint32_t left_start;
+    uint32_t left_count;
+    uint32_t right_start;
+    uint32_t right_count;
+} DbSubHunk;
+
+typedef struct {
+    uint32_t line;
+    uint32_t start;
+    uint32_t end;
+} DbLineSpanEntry;
+
+typedef struct {
+    uint32_t line;
+    uint32_t col;
+} DbAddStartEntry;
+
+typedef struct {
+    uint32_t index;
+    uint32_t kind;
+    uint32_t left_start;
+    uint32_t left_count;
+    uint32_t right_start;
+    uint32_t right_count;
+    uint32_t sub_hunks_offset;
+    uint32_t sub_hunks_len;
+    uint32_t left_spans_offset;
+    uint32_t left_spans_len;
+    uint32_t right_spans_offset;
+    uint32_t right_spans_len;
+    uint32_t add_starts_offset;
+    uint32_t add_starts_len;
+    uint8_t has_inner_spans;
+    uint8_t eol_change;
+    uint16_t _pad;
+} DbHunk;
+
+typedef struct {
+    const DbHunk *hunks;
+    size_t hunks_len;
+    const DbSubHunk *sub_hunks;
+    size_t sub_hunks_len;
+    const DbLineSpanEntry *left_spans;
+    size_t left_spans_len;
+    const DbLineSpanEntry *right_spans;
+    size_t right_spans_len;
+    const DbAddStartEntry *add_starts;
+    size_t add_starts_len;
+} DbDiffResult;
+
+typedef struct {
+    uint32_t start;
+    uint32_t end;
+} DbSpan;
+
+typedef struct {
+    const DbSpan *left;
+    size_t left_len;
+    const DbSpan *right_changes;
+    size_t right_changes_len;
+    uint32_t prefix_len;
+    uint32_t right_len;
+    uint32_t change_end;
+    uint32_t add_start;
+    uint8_t has_add_start;
+    uint8_t _pad[3];
+} DbChangedSpansResult;
+
+typedef struct {
+    const uint8_t *ptr;
+    size_t len;
+    uint8_t resolved;
+    uint8_t _pad[7];
+} DbResolveResult;
+
+typedef struct {
+    uint8_t r;
+    uint8_t g;
+    uint8_t b;
+    uint8_t _pad;
+} DbRgb;
+
+typedef struct {
+    uint32_t kind;
+    uint32_t chunk;
+    double lt;
+    double lb;
+    double rt;
+    double rb;
+    uint8_t active;
+    uint8_t _pad[7];
+} DbRibbon;
+
+typedef struct {
+    uint32_t cols;
+    uint32_t rows;
+    uint32_t cell_w;
+    uint32_t cell_h;
+    double curve_x0;
+    double curve_w;
+    double min_px;
+    double border_px;
+    double ins_thickness;
+    double ins_offset;
+    DbRgb add_fill;
+    DbRgb add_border;
+    DbRgb del_fill;
+    DbRgb del_border;
+    DbRgb chg_fill;
+    DbRgb chg_border;
+    uint8_t has_add_border;
+    uint8_t has_del_border;
+    uint8_t has_chg_border;
+    uint8_t display_p3;
+    uint32_t _pad;
+} DbRenderSpec;
+
+typedef struct {
+    const uint8_t *ptr;
+    size_t len;
+    uint32_t width_px;
+    uint32_t height_px;
+} DbBytesResult;
+
+uint32_t db_abi_version(void);
+
+DbRangesResult *db_compare_lines(
+    const DbSlice *left_lines,
+    size_t left_count,
+    const DbSlice *right_lines,
+    size_t right_count,
+    bool ignore_whitespace
+);
+void db_ranges_result_free(DbRangesResult *result);
+
+DbDiffResult *db_compute_hunks(
+    const uint8_t *left_ptr,
+    size_t left_len,
+    const uint8_t *right_ptr,
+    size_t right_len,
+    bool ignore_whitespace
+);
+
+DbDiffResult *db_compute_hunks_from_lines(
+    const DbSlice *left_lines,
+    size_t left_count,
+    const DbSlice *right_lines,
+    size_t right_count,
+    bool ignore_whitespace,
+    bool eol_left,
+    bool eol_right
+);
+void db_diff_result_free(DbDiffResult *result);
+
+DbChangedSpansResult *db_changed_spans(
+    const uint8_t *left_ptr,
+    size_t left_len,
+    const uint8_t *right_ptr,
+    size_t right_len
+);
+void db_changed_spans_free(DbChangedSpansResult *result);
+
+DbResolveResult *db_merge_resolve_text(
+    const uint8_t *left_ptr,
+    size_t left_len,
+    const uint8_t *base_ptr,
+    size_t base_len,
+    const uint8_t *right_ptr,
+    size_t right_len,
+    bool ignore_whitespace
+);
+void db_resolve_result_free(DbResolveResult *result);
+
+DbRgb db_srgb_to_display_p3(DbRgb rgb);
+
+DbBytesResult *db_render_ribbons_rgba(
+    const DbRibbon *ribbons,
+    size_t ribbons_len,
+    const DbRenderSpec *spec
+);
+
+DbBytesResult *db_zlib_compress(const uint8_t *ptr, size_t len);
+void db_bytes_result_free(DbBytesResult *result);
+]])
+  cdef_installed = true
+end
+
+local KIND_NAMES = {
+  [0] = "add",
+  [1] = "delete",
+  [2] = "change",
+}
+
+local function unpack_diff_result(lib, res)
+  if res == nil then
+    return nil, "diffbandit_ffi returned null"
+  end
+
+  local hunks = {}
+  local hcount = tonumber(res.hunks_len)
+  for i = 0, hcount - 1 do
+    local ch = res.hunks[i]
+    local h = {
+      index = tonumber(ch.index),
+      type = KIND_NAMES[tonumber(ch.kind)] or "change",
+      left = { start = tonumber(ch.left_start), count = tonumber(ch.left_count) },
+      right = { start = tonumber(ch.right_start), count = tonumber(ch.right_count) },
+    }
+    if ch.eol_change ~= 0 then
+      h.eol_change = true
+    end
+
+    local sub_len = tonumber(ch.sub_hunks_len)
+    if sub_len > 0 then
+      local subs = {}
+      local sub_off = tonumber(ch.sub_hunks_offset)
+      for j = 0, sub_len - 1 do
+        local s = res.sub_hunks[sub_off + j]
+        subs[j + 1] = {
+          type = KIND_NAMES[tonumber(s.kind)] or "change",
+          left = { start = tonumber(s.left_start), count = tonumber(s.left_count) },
+          right = { start = tonumber(s.right_start), count = tonumber(s.right_count) },
+        }
+      end
+      h.sub_hunks = subs
+      h.merged = true
+    end
+
+    if ch.has_inner_spans ~= 0 then
+      local inner = { left = {}, right = {}, add_start = {} }
+      local ls_off, ls_len = tonumber(ch.left_spans_offset), tonumber(ch.left_spans_len)
+      for j = 0, ls_len - 1 do
+        local e = res.left_spans[ls_off + j]
+        local line = tonumber(e.line)
+        local list = inner.left[line]
+        if not list then
+          list = {}
+          inner.left[line] = list
+        end
+        list[#list + 1] = { tonumber(e.start), tonumber(e["end"]) }
+      end
+      local rs_off, rs_len = tonumber(ch.right_spans_offset), tonumber(ch.right_spans_len)
+      for j = 0, rs_len - 1 do
+        local e = res.right_spans[rs_off + j]
+        local line = tonumber(e.line)
+        local list = inner.right[line]
+        if not list then
+          list = {}
+          inner.right[line] = list
+        end
+        list[#list + 1] = { tonumber(e.start), tonumber(e["end"]) }
+      end
+      local as_off, as_len = tonumber(ch.add_starts_offset), tonumber(ch.add_starts_len)
+      for j = 0, as_len - 1 do
+        local e = res.add_starts[as_off + j]
+        inner.add_start[tonumber(e.line)] = tonumber(e.col)
+      end
+      h.inner_spans = inner
+    end
+
+    hunks[i + 1] = h
+  end
+
+  lib.db_diff_result_free(res)
+  return hunks, nil
+end
+
+local function build_api(ffi, lib)
+  local api = { abi_version = ABI_VERSION }
+
+  local function pack_slices(lines)
+    local n = #(lines or {})
+    if n == 0 then
+      return nil, 0
+    end
+    local arr = ffi.new("DbSlice[?]", n)
+    for i = 1, n do
+      local s = lines[i] or ""
+      arr[i - 1].ptr = s
+      arr[i - 1].len = #s
+    end
+    return arr, n
+  end
+
+  function api.compare_lines(left_lines, right_lines, opts)
+    local s1, n1 = pack_slices(left_lines)
+    local s2, n2 = pack_slices(right_lines)
+    local iw = (opts and opts.ignore_whitespace) == true
+    local res = lib.db_compare_lines(s1, n1, s2, n2, iw)
+    if res == nil then
+      return nil, "diffbandit_ffi returned null"
+    end
+    local out = {}
+    for i = 0, tonumber(res.len) - 1 do
+      local r = res.ranges[i]
+      out[i + 1] = {
+        start1 = tonumber(r.start1),
+        end1 = tonumber(r.end1),
+        start2 = tonumber(r.start2),
+        end2 = tonumber(r.end2),
+      }
+    end
+    lib.db_ranges_result_free(res)
+    return out, nil
+  end
+
+  function api.compute_hunks(left_text, right_text, opts)
+    left_text = left_text or ""
+    right_text = right_text or ""
+    local iw = (opts and opts.ignore_whitespace) == true
+    local res = lib.db_compute_hunks(left_text, #left_text, right_text, #right_text, iw)
+    return unpack_diff_result(lib, res)
+  end
+
+  function api.compute_hunks_from_lines(left_lines, right_lines, opts, eol)
+    local s1, n1 = pack_slices(left_lines)
+    local s2, n2 = pack_slices(right_lines)
+    local iw = (opts and opts.ignore_whitespace) == true
+    local eol_left = not eol or eol.left ~= false
+    local eol_right = not eol or eol.right ~= false
+    local res = lib.db_compute_hunks_from_lines(s1, n1, s2, n2, iw, eol_left, eol_right)
+    return unpack_diff_result(lib, res)
+  end
+
+  function api.changed_spans(left_line, right_line)
+    left_line = left_line or ""
+    right_line = right_line or ""
+    local res = lib.db_changed_spans(left_line, #left_line, right_line, #right_line)
+    if res == nil then
+      return nil
+    end
+    local left_spans = {}
+    for i = 0, tonumber(res.left_len) - 1 do
+      left_spans[i + 1] = { tonumber(res.left[i].start), tonumber(res.left[i]["end"]) }
+    end
+    local right_changes = {}
+    for i = 0, tonumber(res.right_changes_len) - 1 do
+      right_changes[i + 1] = {
+        tonumber(res.right_changes[i].start),
+        tonumber(res.right_changes[i]["end"]),
+      }
+    end
+    local out = {
+      left = left_spans,
+      right_changes = right_changes,
+      prefix_len = tonumber(res.prefix_len),
+      right_len = tonumber(res.right_len),
+      change_end = tonumber(res.change_end),
+      add_start = res.has_add_start ~= 0 and tonumber(res.add_start) or nil,
+    }
+    lib.db_changed_spans_free(res)
+    return out
+  end
+
+  function api.resolve_text(left, base, right, opts)
+    left = left or ""
+    base = base or ""
+    right = right or ""
+    local iw = not opts or opts.ignore_whitespace ~= false
+    local res = lib.db_merge_resolve_text(left, #left, base, #base, right, #right, iw)
+    if res == nil then
+      return nil
+    end
+    local out = nil
+    if res.resolved ~= 0 then
+      out = ffi.string(res.ptr, res.len)
+    end
+    lib.db_resolve_result_free(res)
+    return out
+  end
+
+  function api.srgb_to_display_p3(rgb)
+    local c = ffi.new("DbRgb", { rgb[1], rgb[2], rgb[3], 0 })
+    local out = lib.db_srgb_to_display_p3(c)
+    return { tonumber(out.r), tonumber(out.g), tonumber(out.b) }
+  end
+
+  function api.render_ribbons_rgba(ribbons, spec)
+    local KIND_CODE = { add = 0, delete = 1, change = 2 }
+    local n = #(ribbons or {})
+    local arr = n > 0 and ffi.new("DbRibbon[?]", n) or nil
+    for i = 1, n do
+      local r = ribbons[i]
+      arr[i - 1].kind = KIND_CODE[r.kind] or 2
+      arr[i - 1].chunk = r.chunk or 0
+      arr[i - 1].lt = r.lt
+      arr[i - 1].lb = r.lb
+      arr[i - 1].rt = r.rt
+      arr[i - 1].rb = r.rb
+      arr[i - 1].active = r.active and 1 or 0
+    end
+    local p = spec.palette or {}
+    local il = spec.insertion_line or {}
+    local cs = ffi.new("DbRenderSpec")
+    cs.cols = spec.cols or 0
+    cs.rows = spec.rows or 0
+    cs.cell_w = spec.cell_w or 0
+    cs.cell_h = spec.cell_h or 0
+    cs.curve_x0 = spec.curve_x0 or -1.0
+    cs.curve_w = spec.curve_w or 0.0
+    cs.min_px = spec.min_px or 0.0
+    cs.border_px = spec.border_px or 0.0
+    cs.ins_thickness = il.thickness or 0.0
+    cs.ins_offset = il.offset ~= nil and il.offset or -1.0
+    local function set_color(dst, rgb)
+      if rgb then
+        dst.r, dst.g, dst.b = rgb[1], rgb[2], rgb[3]
+      end
+    end
+    if p.add then
+      set_color(cs.add_fill, p.add.fill)
+      if p.add.border then
+        set_color(cs.add_border, p.add.border)
+        cs.has_add_border = 1
+      end
+    end
+    if p.delete then
+      set_color(cs.del_fill, p.delete.fill)
+      if p.delete.border then
+        set_color(cs.del_border, p.delete.border)
+        cs.has_del_border = 1
+      end
+    end
+    if p.change then
+      set_color(cs.chg_fill, p.change.fill)
+      if p.change.border then
+        set_color(cs.chg_border, p.change.border)
+        cs.has_chg_border = 1
+      end
+    end
+    cs.display_p3 = spec.display_p3 and 1 or 0
+    local res = lib.db_render_ribbons_rgba(arr, n, cs)
+    if res == nil then
+      return "", 0, 0
+    end
+    local bytes = ffi.string(res.ptr, res.len)
+    local w, h = tonumber(res.width_px), tonumber(res.height_px)
+    lib.db_bytes_result_free(res)
+    return bytes, w, h
+  end
+
+  function api.zlib_compress(data)
+    data = data or ""
+    local res = lib.db_zlib_compress(data, #data)
+    if res == nil then
+      return nil
+    end
+    local out = ffi.string(res.ptr, res.len)
+    lib.db_bytes_result_free(res)
+    return out
+  end
+
+  return api
+end
+
+local function candidate_paths()
+  local list = {}
+  local function add(p)
+    if type(p) == "string" and p ~= "" then
+      list[#list + 1] = p
+    end
+  end
+  add(vim.env.DIFFBANDIT_FFI_LIB)
+  add(vim.g.diffbandit_ffi_lib)
+
+  local fname = lib_filename()
+  local root = plugin_root()
+  if root then
+    add(root .. "/lib/" .. fname)
+    add(root .. "/target/release/" .. fname)
+    add(vim.fn.fnamemodify(root .. "/../diffbandit/target/release/" .. fname, ":p"))
+  end
+  return list
+end
+
+local function try_load()
+  if disabled() then
+    return nil, nil
+  end
+  local ok_ffi, ffi = pcall(require, "ffi")
+  if not ok_ffi then
+    return nil, nil
+  end
+  install_cdef(ffi)
+
+  local uv = vim.uv or vim.loop
+  for _, path in ipairs(candidate_paths()) do
+    if uv.fs_stat(path) then
+      local ok_lib, lib = pcall(ffi.load, path)
+      if ok_lib and lib then
+        local ok_abi, abi = pcall(function()
+          return tonumber(lib.db_abi_version())
+        end)
+        if ok_abi and abi == ABI_VERSION then
+          return build_api(ffi, lib), path
+        end
+      end
+    end
+  end
+
+  local ok_sys, lib = pcall(ffi.load, "diffbandit_ffi")
+  if ok_sys and lib then
+    local ok_abi, abi = pcall(function()
+      return tonumber(lib.db_abi_version())
+    end)
+    if ok_abi and abi == ABI_VERSION then
+      return build_api(ffi, lib), "diffbandit_ffi"
+    end
+  end
+  return nil, nil
+end
+
+--- Return the loaded native FFI API table, or nil when unavailable/disabled.
+function M.get()
+  if not cached_loaded then
+    cached_api, cached_path = try_load()
+    cached_loaded = true
+  end
+  return cached_api
+end
+
+function M.available()
+  return M.get() ~= nil
+end
+
+function M.path()
+  M.get()
+  return cached_path
+end
+
+function M.backend()
+  return M.available() and "rust" or "lua"
+end
+
+--- Force re-probing (useful in tests toggling `vim.g.diffbandit_native`).
+function M.reset()
+  cached_loaded = false
+  cached_api = nil
+  cached_path = nil
+end
+
+return M
