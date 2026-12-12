@@ -853,6 +853,59 @@ function M.open(config, opts, callbacks)
     end
   end
 
+  local function rebase_onto_selected()
+    local branch = branch_at_cursor()
+    if not branch then
+      return
+    end
+    if branch.current then
+      nvim.notify_info("cannot rebase " .. branch.name .. " onto itself")
+      return
+    end
+    local cur_br = git.current_branch and git.current_branch(view.root) or "HEAD"
+    local dirty = git.is_worktree_dirty(view.root)
+    local stash_suffix = dirty and " (with --autostash)" or ""
+    local items = {
+      { id = "interactive", label = "Interactive Rebase Planner onto " .. branch.name .. " (preview & edit commits)" },
+      { id = "standard", label = "Standard Rebase " .. cur_br .. " onto " .. branch.name .. stash_suffix },
+    }
+    vim.ui.select(items, {
+      prompt = string.format("Rebase %s onto %s:", cur_br, branch.name),
+      format_item = function(item) return item.label end,
+    }, function(choice)
+      if not choice then
+        return
+      end
+      if choice.id == "interactive" then
+        if callbacks.open_rebase then
+          callbacks.open_rebase(branch.name, {
+            root = view.root,
+            base_label = branch.name,
+            return_tabpage = view:tabpage() or view.return_tabpage,
+          })
+        end
+        return
+      end
+      local ok, msg, conflicted = git.rebase_onto(view.root, branch.name, { autostash = dirty })
+      if not ok then
+        nvim.notify_error(tostring(msg))
+        return
+      end
+      if conflicted then
+        nvim.notify_warn(tostring(msg))
+        if callbacks.on_conflict then
+          callbacks.on_conflict(view.root)
+        end
+        return
+      end
+      nvim.notify_info(tostring(msg))
+      view.reload(branch.name)
+      if callbacks.on_repo_changed then
+        callbacks.on_repo_changed(view.root)
+      end
+    end)
+  end
+
   local function merge_selected()
     local branch = branch_at_cursor()
     if not branch then
@@ -1061,6 +1114,7 @@ function M.open(config, opts, callbacks)
     vim.keymap.set("n", "d", function() delete_selected(false) end, map_opts(buf, "Branches", "Delete branch (-d)"))
     vim.keymap.set("n", "D", function() delete_selected(true) end, map_opts(buf, "Branches", "Force delete branch (-D)"))
     vim.keymap.set("n", "m", merge_selected, map_opts(buf, "Branches", "Merge selected branch into current branch"))
+    vim.keymap.set("n", "r", rebase_onto_selected, map_opts(buf, "Rebase", "Rebase current branch onto selected branch (interactive or standard)"))
     vim.keymap.set("n", "f", run_fetch, map_opts(buf, "Remote", "Fetch all remotes (--prune)"))
     vim.keymap.set("n", "p", run_pull, map_opts(buf, "Remote", "Pull current branch (--ff-only)"))
     vim.keymap.set("n", "P", run_push, map_opts(buf, "Remote", "Push current branch"))

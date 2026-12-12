@@ -3,6 +3,7 @@ local nvim = require("diffbandit.util.nvim")
 local log_view = require("diffbandit.util.log_view")
 local branches_view = require("diffbandit.util.branches_view")
 local stashes_view = require("diffbandit.util.stashes_view")
+local rebase_view = require("diffbandit.util.rebase_view")
 
 local M = {}
 
@@ -16,6 +17,10 @@ end
 
 function M.open_stashes(config, opts, callbacks)
   return stashes_view.open(config, opts, callbacks)
+end
+
+function M.open_rebase(config, opts, callbacks)
+  return rebase_view.open(config, opts, callbacks)
 end
 
 function M.select_branch(root, prompt, callback, opts)
@@ -52,6 +57,7 @@ function M.open_menu(root, callbacks)
     { label = "Local Changes / Commit Panel", id = "changes" },
     { label = "Branches & Divergence", id = "branches" },
     { label = "Stashes", id = "stashes" },
+    { label = "Interactive Rebase Planner", id = "rebase" },
     { label = "Show Log", id = "log" },
     { label = "Show Current File History", id = "file_log" },
     { label = "Compare Branches", id = "compare" },
@@ -72,6 +78,8 @@ function M.open_menu(root, callbacks)
       callbacks.branches({ root = root })
     elseif action.id == "stashes" and callbacks.stashes then
       callbacks.stashes({ root = root })
+    elseif action.id == "rebase" and callbacks.rebase then
+      callbacks.rebase({ root = root })
     elseif action.id == "compare" and callbacks.compare then
       callbacks.compare({ root = root })
     elseif action.id == "log" and callbacks.log then

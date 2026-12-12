@@ -199,6 +199,10 @@ local defaults = {
         refresh = "R",
         toggle_all = "a",
         filter = "/",
+        cherry_pick = "y",
+        revert = "v",
+        reset = "X",
+        interactive_rebase = "i",
         open_branches = "B",
         open_stashes = "S",
         -- In a review's dock: back to the diff, or to the commit panel.

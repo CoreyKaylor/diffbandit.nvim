@@ -336,6 +336,40 @@ function M.build_rows(session)
     end
   end
 
+  if not is_review_panel(session) and queue.kind == "git" and queue.root and git.in_progress_operation then
+    local op = git.in_progress_operation(queue.root)
+    if op then
+      local step_str = (op.step and op.total) and string.format(" %d/%d", op.step, op.total) or ""
+      local sha_str = op.stopped_sha and (" (" .. op.stopped_sha .. ")") or ""
+      local banner_text
+      if (op.conflicts or 0) > 0 then
+        banner_text = string.format("⚡ %s%s%s · %d %s",
+          op.label, step_str, sha_str, op.conflicts, op.conflicts == 1 and "conflict" or "conflicts")
+      else
+        banner_text = string.format("✓ %s%s ready to continue", op.label, step_str)
+      end
+      local hint_parts = { "[gc] Continue" }
+      if op.can_skip then
+        hint_parts[#hint_parts + 1] = "[gs] Skip"
+      end
+      hint_parts[#hint_parts + 1] = "[ga] Abort"
+      if #rows > 0 then
+        rows[#rows + 1] = { type = "spacer", text = "", name_col = 0 }
+      end
+      rows[#rows + 1] = {
+        type = "op_banner",
+        ready = (op.conflicts or 0) == 0,
+        text = ui.truncate_dotted(banner_text, width),
+        name_col = 0,
+      }
+      rows[#rows + 1] = {
+        type = "op_hint",
+        text = ui.truncate_dotted("  " .. table.concat(hint_parts, "  "), width),
+        name_col = 0,
+      }
+    end
+  end
+
   if #rows == 0 then
     rows[#rows + 1] = { type = "empty", text = "No Git changes" }
   end
@@ -498,7 +532,12 @@ local function apply_nav_highlights(session)
   end
   vim.api.nvim_buf_clear_namespace(panel.nav_buf, session.ns, 0, -1)
   for line, row in ipairs(panel.rows or {}) do
-    if row.type == "section" then
+    if row.type == "op_banner" then
+      local hl = row.ready and "DiffBanditLogAdded" or "DiffBanditLogRemoved"
+      vim.api.nvim_buf_add_highlight(panel.nav_buf, session.ns, hl, line - 1, 0, -1)
+    elseif row.type == "op_hint" then
+      vim.api.nvim_buf_add_highlight(panel.nav_buf, session.ns, "DiffBanditMutedText", line - 1, 0, -1)
+    elseif row.type == "section" then
       vim.api.nvim_buf_add_highlight(panel.nav_buf, session.ns, "DiffBanditStatusAccent", line - 1, 0, -1)
     elseif row.type == "dir" then
       vim.api.nvim_buf_add_highlight(panel.nav_buf, session.ns, "Directory", line - 1, row.name_col or 0, row.name_end_col or -1)
@@ -1598,6 +1637,55 @@ function M.setup_keymaps(session)
       end
     end
   end
+  local function run_operation_action(kind)
+    return function()
+      if not vcs_root then
+        return
+      end
+      if kind == "abort" then
+        local op = git.in_progress_operation and git.in_progress_operation(vcs_root) or nil
+        if not op then
+          nvim.notify_info("no Git operation in progress")
+          return
+        end
+        local choice = vim.fn.confirm("Abort in-progress " .. op.label .. " and restore previous state?", "&Abort\n&Cancel", 2)
+        if choice ~= 1 then
+          return
+        end
+        local ok, msg = git.operation_abort(vcs_root)
+        if not ok then
+          nvim.notify_error(tostring(msg))
+          return
+        end
+        nvim.notify_info(tostring(msg))
+      elseif kind == "skip" then
+        local ok, msg, conflicted = git.operation_skip(vcs_root)
+        if not ok then
+          nvim.notify_error(tostring(msg))
+          return
+        end
+        if conflicted then
+          nvim.notify_warn(tostring(msg))
+        else
+          nvim.notify_info(tostring(msg))
+        end
+      else
+        local ok, msg, conflicted = git.operation_continue(vcs_root)
+        if not ok then
+          nvim.notify_error(tostring(msg))
+          return
+        end
+        if conflicted then
+          nvim.notify_warn(tostring(msg))
+        else
+          nvim.notify_info(tostring(msg))
+        end
+      end
+      if type(session.refresh_git_queue) == "function" then
+        session:refresh_git_queue()
+      end
+    end
+  end
   local function quick_stash()
     if not vcs_root then
       return
@@ -1729,6 +1817,12 @@ function M.setup_keymaps(session)
       when = has_vcs_root, section = "Workspaces", desc = "Open Stashes workspace" },
     { buf = "nav", lhs = keys.stash_push, fn = quick_stash,
       when = has_vcs_root and not review, section = "Staging and actions", desc = "Stash working-tree changes (with untracked)" },
+    { buf = "nav", lhs = "gc", fn = run_operation_action("continue"),
+      when = has_vcs_root and not review, section = "Operation", desc = "Continue in-progress rebase / cherry-pick / revert / merge" },
+    { buf = "nav", lhs = "gs", fn = run_operation_action("skip"),
+      when = has_vcs_root and not review, section = "Operation", desc = "Skip current commit in rebase / cherry-pick / revert" },
+    { buf = "nav", lhs = "ga", fn = run_operation_action("abort"),
+      when = has_vcs_root and not review, section = "Operation", desc = "Abort in-progress rebase / cherry-pick / revert / merge" },
 
     { buf = "commit", lhs = help_key, fn = show_help, section = "General", desc = "Show this key help" },
     { buf = "commit", lhs = keys.close, fn = close, when = review, section = "General", desc = "Close this view" },

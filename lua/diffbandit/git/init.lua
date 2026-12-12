@@ -2112,6 +2112,472 @@ function M.unmerged_entries(root, pathspecs)
   return list_unmerged(root, pathspecs or {})
 end
 
+-- Rich state of any active Git sequencer / merge operation for guided recovery
+-- banners (rebase, cherry-pick, revert, merge), or nil when clean.
+function M.in_progress_operation(root)
+  if not has_in_progress_operation(root) then
+    return nil
+  end
+  local conflicts = #(M.unmerged_entries(root) or {})
+  local function commit_subject(rev)
+    if not rev or rev == "" then
+      return nil
+    end
+    local out = git_output(root, { "show", "-s", "--format=%s", rev })
+    out = out and vim.trim(out) or ""
+    return out ~= "" and out or nil
+  end
+
+  local rebase_merge = read_git_path(root, "rebase-merge/head-name") ~= nil
+  local rebase_apply = read_git_path(root, "rebase-apply/head-name") ~= nil
+  local rebase_head = first_line(read_git_path(root, "REBASE_HEAD"))
+  if rebase_merge or rebase_apply or rebase_head then
+    local dir = rebase_merge and "rebase-merge" or "rebase-apply"
+    local step = tonumber(first_line(read_git_path(root, dir .. (rebase_merge and "/msgnum" or "/next"))))
+    local total = tonumber(first_line(read_git_path(root, dir .. (rebase_merge and "/end" or "/last"))))
+    local head_name = first_line(read_git_path(root, dir .. "/head-name"))
+    local onto = first_line(read_git_path(root, dir .. "/onto"))
+    local stopped = first_line(read_git_path(root, dir .. "/stopped-sha")) or rebase_head
+    return {
+      kind = "rebase",
+      label = "REBASE",
+      branch = head_name and head_name:gsub("^refs/heads/", "") or nil,
+      onto = onto and short_commit(root, onto) or nil,
+      step = step,
+      total = total,
+      stopped_sha = stopped and short_commit(root, stopped) or nil,
+      stopped_subject = stopped and commit_subject(stopped) or nil,
+      conflicts = conflicts,
+      can_skip = true,
+    }
+  end
+
+  local cherry_head = first_line(read_git_path(root, "CHERRY_PICK_HEAD"))
+  if cherry_head then
+    return {
+      kind = "cherry-pick",
+      label = "CHERRY-PICK",
+      stopped_sha = short_commit(root, cherry_head),
+      stopped_subject = commit_subject(cherry_head),
+      conflicts = conflicts,
+      can_skip = true,
+    }
+  end
+
+  local revert_head = first_line(read_git_path(root, "REVERT_HEAD"))
+  if revert_head then
+    return {
+      kind = "revert",
+      label = "REVERT",
+      stopped_sha = short_commit(root, revert_head),
+      stopped_subject = commit_subject(revert_head),
+      conflicts = conflicts,
+      can_skip = true,
+    }
+  end
+
+  local merge_head = first_line(read_git_path(root, "MERGE_HEAD"))
+  if merge_head then
+    return {
+      kind = "merge",
+      label = "MERGE",
+      stopped_sha = short_commit(root, merge_head),
+      stopped_subject = commit_subject(merge_head),
+      conflicts = conflicts,
+      can_skip = false,
+    }
+  end
+
+  return nil
+end
+
+local function run_git_env(root, args, env)
+  return process.run(git_cmd(root, args), { env = env })
+end
+
+local function is_conflict_result(root, output, err)
+  if has_in_progress_operation(root) and #(M.unmerged_entries(root) or {}) > 0 then
+    return true
+  end
+  local combined = tostring(output or "") .. "\n" .. tostring(err or "")
+  return combined:find("CONFLICT", 1, true) ~= nil
+    or combined:find("could not apply", 1, true) ~= nil
+    or combined:find("Resolve all conflicts manually", 1, true) ~= nil
+end
+
+function M.operation_continue(root)
+  local op = M.in_progress_operation(root)
+  if not op then
+    return false, "no Git operation in progress", false
+  end
+  if op.conflicts > 0 then
+    return false, string.format("%d unresolved conflict%s remaining — resolve and stage first",
+      op.conflicts, op.conflicts == 1 and "" or "s"), true
+  end
+  local subcmd = op.kind == "cherry-pick" and "cherry-pick" or op.kind
+  local env = { GIT_EDITOR = "true" }
+  local output, err = run_git_env(root, { subcmd, "--continue" }, env)
+  if err then
+    if is_conflict_result(root, output, err) then
+      return true, op.label .. " paused on next conflict — resolve and press gc to continue", true
+    end
+    return false, err, false
+  end
+  return true, op.label .. " continued cleanly", false
+end
+
+function M.operation_skip(root)
+  local op = M.in_progress_operation(root)
+  if not op then
+    return false, "no Git operation in progress", false
+  end
+  if not op.can_skip then
+    return false, op.label .. " does not support --skip (use Abort or resolve conflicts)", false
+  end
+  local subcmd = op.kind == "cherry-pick" and "cherry-pick" or op.kind
+  local output, err = run_git_env(root, { subcmd, "--skip" }, { GIT_EDITOR = "true" })
+  if err then
+    if is_conflict_result(root, output, err) then
+      return true, op.label .. " skipped commit and paused on next conflict", true
+    end
+    return false, err, false
+  end
+  return true, "skipped current commit in " .. op.kind, false
+end
+
+function M.operation_abort(root)
+  local op = M.in_progress_operation(root)
+  if not op then
+    return false, "no Git operation in progress"
+  end
+  local subcmd = op.kind == "cherry-pick" and "cherry-pick" or op.kind
+  local _, err = git_output(root, { subcmd, "--abort" })
+  if err then
+    return false, err
+  end
+  return true, "aborted " .. op.kind .. " (restored previous state)"
+end
+
+function M.is_ancestor(root, rev, descendant)
+  if not rev or rev == "" then
+    return false
+  end
+  return git_exit_code(root, { "merge-base", "--is-ancestor", rev, descendant or "HEAD" }) == 0
+end
+
+function M.cherry_pick(root, rev, opts)
+  opts = opts or {}
+  if not rev or rev == "" then
+    return false, "commit revision is required", false
+  end
+  if has_in_progress_operation(root) then
+    return false, "cannot cherry-pick while another Git operation is in progress", false
+  end
+  local args = { "cherry-pick" }
+  if opts.no_commit then
+    args[#args + 1] = "--no-commit"
+  end
+  args[#args + 1] = rev
+  local output, err = run_git_env(root, args, { GIT_EDITOR = "true" })
+  if err then
+    if is_conflict_result(root, output, err) then
+      local short = short_commit(root, rev) or rev
+      return true, "cherry-pick of " .. short .. " hit conflicts — resolve in 3-way merge, then press gc to continue", true
+    end
+    return false, err, false
+  end
+  local short = short_commit(root, rev) or rev
+  if opts.no_commit then
+    return true, "cherry-picked " .. short .. " into working tree (not committed)", false
+  end
+  return true, "cherry-picked " .. short, false
+end
+
+function M.revert_commit(root, rev, opts)
+  opts = opts or {}
+  if not rev or rev == "" then
+    return false, "commit revision is required", false
+  end
+  if has_in_progress_operation(root) then
+    return false, "cannot revert while another Git operation is in progress", false
+  end
+  local meta = M.commit_metadata(root, rev)
+  local args = { "revert", "--no-edit" }
+  if opts.no_commit then
+    args = { "revert", "--no-commit" }
+  end
+  if meta and meta.parents and #meta.parents > 1 then
+    args[#args + 1] = "-m"
+    args[#args + 1] = tostring(opts.mainline or 1)
+  end
+  args[#args + 1] = rev
+  local output, err = run_git_env(root, args, { GIT_EDITOR = "true" })
+  if err then
+    if is_conflict_result(root, output, err) then
+      local short = short_commit(root, rev) or rev
+      return true, "revert of " .. short .. " hit conflicts — resolve in 3-way merge, then press gc to continue", true
+    end
+    return false, err, false
+  end
+  local short = short_commit(root, rev) or rev
+  if opts.no_commit then
+    return true, "reverted " .. short .. " into working tree (not committed)", false
+  end
+  return true, "reverted " .. short, false
+end
+
+function M.reset_branch(root, rev, mode)
+  if not rev or rev == "" then
+    return false, "target commit is required"
+  end
+  if mode ~= "soft" and mode ~= "mixed" and mode ~= "hard" then
+    return false, "reset mode must be soft, mixed, or hard"
+  end
+  if has_in_progress_operation(root) then
+    return false, "cannot reset while a Git operation is in progress"
+  end
+  local _, err = git_output(root, { "reset", "--" .. mode, rev })
+  if err then
+    return false, err
+  end
+  local short = short_commit(root, rev) or rev
+  return true, string.format("reset (%s) to %s", mode, short)
+end
+
+-- List commits to rebase in oldest -> newest execution order (`base..HEAD`,
+-- or all commits from root when `base == "--root"`).
+function M.rebase_commits(root, base_rev)
+  local fmt = "%H%x1f%h%x1f%P%x1f%an%x1f%at%x1f%s%x1f%B%x1e"
+  local args = { "log", "--reverse", "--topo-order", "--pretty=format:" .. fmt }
+  if base_rev == "--root" then
+    args[#args + 1] = "HEAD"
+  else
+    args[#args + 1] = tostring(base_rev) .. "..HEAD"
+  end
+  local output, err = git_output(root, args)
+  if not output then
+    return nil, err
+  end
+  local commits = {}
+  for _, record in ipairs(split_char(output, "\30")) do
+    record = record:gsub("^[\r\n]+", ""):gsub("[\r\n]+$", "")
+    if record ~= "" then
+      local fields = split_char(record, "\31")
+      local parents = fields[3] and vim.split(fields[3], " ", { plain = true, trimempty = true }) or {}
+      commits[#commits + 1] = {
+        hash = fields[1],
+        short_hash = fields[2],
+        parents = parents,
+        is_merge = #parents > 1,
+        author = fields[4] or "",
+        time = tonumber(fields[5]),
+        subject = fields[6] or "",
+        message = (fields[7] or ""):gsub("%s+$", ""),
+      }
+    end
+  end
+  return commits, nil
+end
+
+function M.rebase_onto(root, onto_ref, opts)
+  opts = opts or {}
+  onto_ref = vim.trim(onto_ref or "")
+  if onto_ref == "" then
+    return false, "target branch/ref is required", false
+  end
+  if has_in_progress_operation(root) then
+    return false, "cannot rebase while another Git operation is in progress", false
+  end
+  local args = { "rebase" }
+  if opts.autostash then
+    args[#args + 1] = "--autostash"
+  end
+  args[#args + 1] = onto_ref
+  local output, err = run_git_env(root, args, { GIT_EDITOR = "true" })
+  if err then
+    if is_conflict_result(root, output, err) then
+      return true, "rebase onto " .. onto_ref .. " hit conflicts — resolve in 3-way merge, then press gc to continue", true
+    end
+    return false, err, false
+  end
+  return true, "rebased onto " .. onto_ref, false
+end
+
+local function write_temp_file(path, content, mode)
+  local fd, err = io.open(path, "wb")
+  if not fd then
+    return false, err
+  end
+  fd:write(content)
+  fd:close()
+  if mode then
+    pcall((vim.uv or vim.loop).fs_chmod, path, mode)
+  end
+  return true, nil
+end
+
+local function sh_single_quote(s)
+  return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
+-- Execute a Visual Interactive Rebase plan non-interactively (zero blocking
+-- terminal editor!).
+--
+-- `plan` is a list of items in oldest -> newest execution order:
+--   { hash, short_hash, subject, message, action = "pick"|"reword"|"squash"|"fixup"|"drop", new_message? }
+--
+-- Returns: ok (bool), message (string), conflicted (bool)
+function M.execute_interactive_rebase(root, base_rev, plan, opts)
+  opts = opts or {}
+  if has_in_progress_operation(root) then
+    return false, "cannot rebase while another Git operation is in progress", false
+  end
+  if not plan or #plan == 0 then
+    return false, "rebase plan is empty", false
+  end
+
+  -- Validate plan: first non-dropped commit cannot be squash or fixup.
+  local active_seen = 0
+  for _, item in ipairs(plan) do
+    local act = item.action or "pick"
+    if act ~= "drop" then
+      active_seen = active_seen + 1
+      if active_seen == 1 and (act == "squash" or act == "fixup") then
+        return false, "the first non-dropped commit cannot be squashed or fixup'd", false
+      end
+    end
+  end
+
+  local tmp_dir = vim.fn.tempname() .. "_diffbandit_rebase"
+  vim.fn.mkdir(tmp_dir, "p")
+
+  local function cleanup()
+    pcall(vim.fn.delete, tmp_dir, "rf")
+  end
+
+  -- Build git-rebase-todo lines and pre-queued GIT_EDITOR messages in the
+  -- exact order git will invoke GIT_EDITOR:
+  --   1) Each `reword` invokes GIT_EDITOR immediately after applying that commit.
+  --   2) Each contiguous group containing >=1 `squash` invokes GIT_EDITOR once
+  --      at the end of the group.
+  local todo_lines = {}
+  local editor_queue = {} -- list of message strings (or false = keep git's default combined message)
+
+  local i = 1
+  while i <= #plan do
+    local item = plan[i]
+    local act = item.action or "pick"
+    if act == "drop" then
+      todo_lines[#todo_lines + 1] = string.format("drop %s %s", item.hash, item.subject or "")
+      i = i + 1
+    else
+      todo_lines[#todo_lines + 1] = string.format("%s %s %s", act, item.hash, item.subject or "")
+      if act == "reword" then
+        editor_queue[#editor_queue + 1] = (item.new_message and vim.trim(item.new_message) ~= "")
+          and item.new_message
+          or (item.message or item.subject or "")
+      end
+      -- Collect any following squash/fixup entries belonging to this group.
+      local group_has_squash = false
+      local group_msgs = { (item.new_message and vim.trim(item.new_message) ~= "") and item.new_message or (item.message or item.subject or "") }
+      local custom_squash_msg = nil
+      local j = i + 1
+      while j <= #plan do
+        local nxt = plan[j]
+        local nact = nxt.action or "pick"
+        if nact == "drop" then
+          todo_lines[#todo_lines + 1] = string.format("drop %s %s", nxt.hash, nxt.subject or "")
+          j = j + 1
+        elseif nact == "squash" or nact == "fixup" then
+          todo_lines[#todo_lines + 1] = string.format("%s %s %s", nact, nxt.hash, nxt.subject or "")
+          if nact == "squash" then
+            group_has_squash = true
+            if nxt.new_message and vim.trim(nxt.new_message) ~= "" then
+              custom_squash_msg = nxt.new_message
+            else
+              group_msgs[#group_msgs + 1] = nxt.message or nxt.subject or ""
+            end
+          end
+          j = j + 1
+        else
+          break
+        end
+      end
+      if group_has_squash then
+        editor_queue[#editor_queue + 1] = custom_squash_msg or table.concat(group_msgs, "\n\n")
+      end
+      i = j
+    end
+  end
+
+  local todo_path = tmp_dir .. "/todo"
+  local ok_todo, err_todo = write_temp_file(todo_path, table.concat(todo_lines, "\n") .. "\n")
+  if not ok_todo then
+    cleanup()
+    return false, "failed to write rebase plan: " .. tostring(err_todo), false
+  end
+
+  local seq_script = tmp_dir .. "/seq_editor.sh"
+  local seq_body = "#!/bin/sh\ncp " .. sh_single_quote(todo_path) .. ' "$1"\n'
+  local ok_seq, err_seq = write_temp_file(seq_script, seq_body, tonumber("755", 8))
+  if not ok_seq then
+    cleanup()
+    return false, "failed to write sequence editor: " .. tostring(err_seq), false
+  end
+
+  for idx, msg in ipairs(editor_queue) do
+    local msg_text = msg
+    if msg_text:sub(-1) ~= "\n" then
+      msg_text = msg_text .. "\n"
+    end
+    write_temp_file(tmp_dir .. "/msg_" .. tostring(idx), msg_text)
+  end
+  write_temp_file(tmp_dir .. "/counter", "0\n")
+
+  local ed_script = tmp_dir .. "/msg_editor.sh"
+  local ed_body = table.concat({
+    "#!/bin/sh",
+    "DIR=" .. sh_single_quote(tmp_dir),
+    'N=$(cat "$DIR/counter")',
+    'N=$((N + 1))',
+    'printf "%s\\n" "$N" > "$DIR/counter"',
+    'if [ -f "$DIR/msg_$N" ]; then',
+    '  cp "$DIR/msg_$N" "$1"',
+    "fi",
+    "exit 0",
+    "",
+  }, "\n")
+  local ok_ed, err_ed = write_temp_file(ed_script, ed_body, tonumber("755", 8))
+  if not ok_ed then
+    cleanup()
+    return false, "failed to write commit editor: " .. tostring(err_ed), false
+  end
+
+  local args = { "rebase", "-i" }
+  if opts.autostash then
+    args[#args + 1] = "--autostash"
+  end
+  if base_rev == "--root" then
+    args[#args + 1] = "--root"
+  else
+    args[#args + 1] = tostring(base_rev)
+  end
+
+  local output, err = run_git_env(root, args, {
+    GIT_SEQUENCE_EDITOR = seq_script,
+    GIT_EDITOR = ed_script,
+  })
+  cleanup()
+
+  if err then
+    if is_conflict_result(root, output, err) then
+      return true, "interactive rebase hit conflicts — resolve in 3-way merge, then press gc to continue", true
+    end
+    return false, err, false
+  end
+  return true, "interactive rebase complete", false
+end
+
 function M.read_worktree(root, path, use_buffer)
   return read_worktree(root, path, use_buffer)
 end

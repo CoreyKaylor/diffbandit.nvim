@@ -484,10 +484,12 @@ function M.git_commit(rev, opts)
   end
   local log_walk = opts.log_walk
   local preferred_path = opts.preferred_path
-  if log_walk or preferred_path then
+  local return_to = opts.return_to
+  if log_walk or preferred_path or return_to then
     opts = vim.tbl_extend("force", {}, opts)
     opts.log_walk = nil
     opts.preferred_path = nil
+    opts.return_to = nil
   end
   local config = state.get_config()
   ensure_highlights(config)
@@ -501,7 +503,7 @@ function M.git_commit(rev, opts)
   end
   queue.log_walk = log_walk
   queue.index = queue_index_for_path(queue, preferred_path) or queue.index
-  return start_review_queue(queue)
+  return start_review_queue(queue, { return_to = return_to })
 end
 
 local function focused_role(session)
@@ -679,6 +681,39 @@ local function refresh_repo_sessions(root)
       pcall(session.refresh_git_queue, session)
     end
   end
+  for view in pairs(state.views or {}) do
+    if view and not view.disposed and view.root == root then
+      if type(view.reload) == "function" then
+        pcall(view.reload)
+      elseif type(view.refresh) == "function" then
+        pcall(view.refresh)
+      end
+    end
+  end
+end
+
+local function open_conflict_recovery(root)
+  refresh_repo_sessions(root)
+  local host, tab = nil, nil
+  for t, session in pairs(state.sessions or {}) do
+    if session and not session.disposed and vim.api.nvim_tabpage_is_valid(t)
+        and session.file_queue and session.file_queue.root == root
+        and (session.file_queue.opts or {}).read_only ~= true then
+      host, tab = session, t
+      break
+    end
+  end
+  if host and tab then
+    pcall(vim.api.nvim_set_current_tabpage, tab)
+    if type(host.refresh_git_queue) == "function" then
+      pcall(host.refresh_git_queue, host)
+    end
+    if type(host.focus_commit_panel_for_current_file) == "function" then
+      host:focus_commit_panel_for_current_file()
+    end
+    return host
+  end
+  return M.git_panel({ root = root })
 end
 
 function M.git_compare_branches(opts)
@@ -945,6 +980,14 @@ function M.git_log(opts)
       end
     end,
     open_panel = open_or_focus_changes,
+    open_rebase = function(base, action_opts)
+      local view, rerr = M.git_rebase(base, action_opts)
+      if not view and rerr then
+        nvim.notify_error(tostring(rerr))
+      end
+    end,
+    on_repo_changed = refresh_repo_sessions,
+    on_conflict = open_conflict_recovery,
   })
   if browser then
     close_replaced_view(replace_view, browser)
@@ -984,7 +1027,14 @@ function M.git_branches(opts)
       end
     end,
     open_panel = open_or_focus_changes,
+    open_rebase = function(base, action_opts)
+      local rview, rerr = M.git_rebase(base, action_opts)
+      if not rview and rerr then
+        nvim.notify_error(tostring(rerr))
+      end
+    end,
     on_repo_changed = refresh_repo_sessions,
+    on_conflict = open_conflict_recovery,
   })
   if view then
     close_replaced_view(replace_view, view)
@@ -1032,6 +1082,23 @@ function M.git_stashes(opts)
   return view, err
 end
 
+function M.git_rebase(base, opts)
+  opts = opts or {}
+  local config = state.get_config()
+  ensure_highlights(config)
+  local rebase_opts = vim.tbl_extend("force", {}, opts, { base = base or opts.base })
+  return git_workflows.open_rebase(config, rebase_opts, {
+    open_commit = function(rev, open_opts)
+      local session, cerr = M.git_commit(rev, open_opts)
+      if not session and cerr then
+        nvim.notify_error(tostring(cerr))
+      end
+    end,
+    on_repo_changed = refresh_repo_sessions,
+    on_conflict = open_conflict_recovery,
+  })
+end
+
 function M.git_checkout(branch, opts)
   opts = opts or {}
   local root, root_err = git_mod.root(opts)
@@ -1077,6 +1144,12 @@ function M.git_menu(opts)
     end,
     stashes = function(action_opts)
       local view, err = M.git_stashes(action_opts)
+      if not view and err then
+        nvim.notify_error(tostring(err))
+      end
+    end,
+    rebase = function(action_opts)
+      local view, err = M.git_rebase(nil, action_opts)
       if not view and err then
         nvim.notify_error(tostring(err))
       end

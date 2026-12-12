@@ -24,9 +24,12 @@ M.SECTIONS = {
   "Commit",
   "Folder",
   "Log",
+  "History",
   "Branches",
   "Remote",
   "Stashes",
+  "Rebase",
+  "Operation",
   "Workspaces",
 }
 

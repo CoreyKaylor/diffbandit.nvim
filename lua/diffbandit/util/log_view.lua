@@ -263,6 +263,10 @@ local function render_log(browser)
   if browser.filter and browser.filter ~= "" then
     header = header .. string.format("  /%s", browser.filter)
   end
+  local active_op = git.in_progress_operation and git.in_progress_operation(browser.root) or nil
+  if active_op then
+    header = header .. string.format("  · ⚡ %s in progress", active_op.label)
+  end
   if browser.stats_loading then
     header = header .. " · counting changes…"
   end
@@ -1021,6 +1025,123 @@ function M.open(config, opts, callbacks)
     end)
   end
 
+  local function finish_history_op(ok, msg, conflicted)
+    if not ok then
+      nvim.notify_error(tostring(msg))
+      return
+    end
+    if conflicted then
+      nvim.notify_warn(tostring(msg))
+      refresh()
+      if callbacks.on_conflict then
+        callbacks.on_conflict(root)
+      end
+      return
+    end
+    nvim.notify_info(tostring(msg))
+    refresh()
+    if callbacks.on_repo_changed then
+      callbacks.on_repo_changed(root)
+    end
+  end
+
+  local function cherry_pick_at_cursor()
+    local commit = commit_at_cursor(browser)
+    if not commit then
+      return
+    end
+    local cur_br = git.current_branch and git.current_branch(root) or "HEAD"
+    local items = {
+      { id = "commit", label = string.format("Cherry-pick & commit onto %s", cur_br) },
+      { id = "no_commit", label = "Cherry-pick without committing (-n, stage into working tree)" },
+    }
+    vim.ui.select(items, {
+      prompt = string.format("Cherry-pick %s (%s):", commit.short_hash or "", ui.truncate_dotted(commit.subject or "", 46)),
+      format_item = function(item) return item.label end,
+    }, function(choice)
+      if not choice then
+        return
+      end
+      local ok, msg, conflicted = git.cherry_pick(root, commit.hash, { no_commit = choice.id == "no_commit" })
+      finish_history_op(ok, msg, conflicted)
+    end)
+  end
+
+  local function revert_at_cursor()
+    local commit = commit_at_cursor(browser)
+    if not commit then
+      return
+    end
+    local items = {
+      { id = "commit", label = "Revert & create undo commit" },
+      { id = "no_commit", label = "Revert without committing (-n, apply to working tree)" },
+    }
+    vim.ui.select(items, {
+      prompt = string.format("Revert %s (%s):", commit.short_hash or "", ui.truncate_dotted(commit.subject or "", 46)),
+      format_item = function(item) return item.label end,
+    }, function(choice)
+      if not choice then
+        return
+      end
+      local ok, msg, conflicted = git.revert_commit(root, commit.hash, { no_commit = choice.id == "no_commit" })
+      finish_history_op(ok, msg, conflicted)
+    end)
+  end
+
+  local function reset_at_cursor()
+    local commit = commit_at_cursor(browser)
+    if not commit then
+      return
+    end
+    local cur_br = git.current_branch and git.current_branch(root) or "HEAD"
+    local items = {
+      { id = "soft", label = "Soft (--soft)   — move branch here; keep all changes STAGED" },
+      { id = "mixed", label = "Mixed (--mixed) — move branch here; keep changes UNSTAGED in working tree" },
+      { id = "hard", label = "Hard (--hard)   — move branch here; DISCARD commits & working-tree changes" },
+    }
+    vim.ui.select(items, {
+      prompt = string.format("Reset %s to %s (%s):", cur_br, commit.short_hash or "", ui.truncate_dotted(commit.subject or "", 42)),
+      format_item = function(item) return item.label end,
+    }, function(choice)
+      if not choice then
+        return
+      end
+      if choice.id == "hard" then
+        local confirm = vim.fn.confirm(
+          string.format("HARD reset %s to %s?\nUncommitted changes will be permanently discarded.", cur_br, commit.short_hash or ""),
+          "&Reset --hard\n&Cancel",
+          2
+        )
+        if confirm ~= 1 then
+          return
+        end
+      end
+      local ok, msg = git.reset_branch(root, commit.hash, choice.id)
+      finish_history_op(ok, msg, false)
+    end)
+  end
+
+  local function rebase_from_cursor()
+    local commit = commit_at_cursor(browser)
+    if not commit or not callbacks.open_rebase then
+      return
+    end
+    if git.is_ancestor and not git.is_ancestor(root, commit.hash, "HEAD") then
+      nvim.notify_warn(string.format("%s is not an ancestor of HEAD — switch to its branch or select a commit on the current branch", commit.short_hash or ""))
+      return
+    end
+    local has_parent = commit.parents and #commit.parents > 0
+    local base_rev = has_parent and (commit.hash .. "^") or "--root"
+    local base_label = has_parent and ((commit.short_hash or "") .. "^") or "root"
+    callbacks.open_rebase(base_rev, {
+      root = root,
+      base_label = base_label,
+      return_tabpage = browser:tabpage() or browser.return_tabpage,
+    })
+  end
+
+  browser.refresh = refresh
+
   -- Keys shared by the list and the detail pane.
   local function map_common(buf, title)
     if help_key then
@@ -1050,6 +1171,22 @@ function M.open(config, opts, callbacks)
         browser.set_filter("")
       end
     end, map_opts(buf, "Log", "Clear active commit filter"))
+    if keys.cherry_pick ~= false then
+      vim.keymap.set("n", keys.cherry_pick or "y", cherry_pick_at_cursor,
+        map_opts(buf, "History", "Cherry-pick selected commit onto current branch"))
+    end
+    if keys.revert ~= false then
+      vim.keymap.set("n", keys.revert or "v", revert_at_cursor,
+        map_opts(buf, "History", "Revert selected commit"))
+    end
+    if keys.reset ~= false then
+      vim.keymap.set("n", keys.reset or "X", reset_at_cursor,
+        map_opts(buf, "History", "Reset current branch to selected commit (soft/mixed/hard)"))
+    end
+    if callbacks.open_rebase and keys.interactive_rebase ~= false then
+      vim.keymap.set("n", keys.interactive_rebase or "i", rebase_from_cursor,
+        map_opts(buf, "Rebase", "Interactive rebase from selected commit to HEAD"))
+    end
     if callbacks.open_branches then
       vim.keymap.set("n", keys.open_branches or "B", function()
         callbacks.open_branches({

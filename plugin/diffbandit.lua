@@ -269,6 +269,13 @@ end, {
   desc = "Open the DiffBandit Git stashes workspace",
 })
 
+vim.api.nvim_create_user_command("DiffBanditGitRebase", function(opts)
+  report(diffbandit.git_rebase(opts.fargs[1]))
+end, {
+  nargs = "?",
+  desc = "Open the DiffBandit visual interactive rebase planner",
+})
+
 vim.api.nvim_create_user_command("DiffBanditGitCommit", function(opts)
   report(diffbandit.git_commit(opts.fargs[1]))
 end, {
