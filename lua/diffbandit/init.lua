@@ -979,6 +979,12 @@ function M.git_log(opts)
         nvim.notify_error(tostring(err))
       end
     end,
+    open_reflog = function(action_opts)
+      local view, err = M.git_reflog(action_opts)
+      if not view and err then
+        nvim.notify_error(tostring(err))
+      end
+    end,
     open_panel = open_or_focus_changes,
     open_rebase = function(base, action_opts)
       local view, rerr = M.git_rebase(base, action_opts)
@@ -1022,6 +1028,12 @@ function M.git_branches(opts)
     end,
     open_stashes = function(action_opts)
       local view, err = M.git_stashes(action_opts)
+      if not view and err then
+        nvim.notify_error(tostring(err))
+      end
+    end,
+    open_reflog = function(action_opts)
+      local view, err = M.git_reflog(action_opts)
       if not view and err then
         nvim.notify_error(tostring(err))
       end
@@ -1076,6 +1088,56 @@ function M.jj_ops(opts)
   return view, err
 end
 
+function M.git_reflog(opts)
+  opts = opts or {}
+  local replace_view = opts.replace_view
+  local config = state.get_config()
+  ensure_highlights(config)
+  local root = git_mod.root(opts)
+  if root and git_mod.kind_for_path(root) == "jj" then
+    return M.jj_ops(opts)
+  end
+  local existing = root and find_open_view("reflog", root) or nil
+  if existing and type(existing.focus) == "function" then
+    existing:focus()
+    close_replaced_view(replace_view, existing)
+    return existing, nil
+  end
+  local view, err = git_workflows.open_reflog(config, opts, {
+    open_compare = function(base, target, open_opts)
+      local session, cerr = M.git_compare(base, target, open_opts)
+      if not session and cerr then
+        nvim.notify_error(tostring(cerr))
+      end
+    end,
+    open_log = function(action_opts)
+      local browser, lerr = M.git_log(action_opts)
+      if not browser and lerr then
+        nvim.notify_error(tostring(lerr))
+      end
+    end,
+    open_branches = function(action_opts)
+      local bview, berr = M.git_branches(action_opts)
+      if not bview and berr then
+        nvim.notify_error(tostring(berr))
+      end
+    end,
+    open_stashes = function(action_opts)
+      local sview, serr = M.git_stashes(action_opts)
+      if not sview and serr then
+        nvim.notify_error(tostring(serr))
+      end
+    end,
+    open_panel = open_or_focus_changes,
+    on_repo_changed = refresh_repo_sessions,
+    on_conflict = open_conflict_recovery,
+  })
+  if view then
+    close_replaced_view(replace_view, view)
+  end
+  return view, err
+end
+
 function M.git_stashes(opts)
   opts = opts or {}
   local replace_view = opts.replace_view
@@ -1106,6 +1168,12 @@ function M.git_stashes(opts)
     end,
     open_branches = function(action_opts)
       local view, err = M.git_branches(action_opts)
+      if not view and err then
+        nvim.notify_error(tostring(err))
+      end
+    end,
+    open_reflog = function(action_opts)
+      local view, err = M.git_reflog(action_opts)
       if not view and err then
         nvim.notify_error(tostring(err))
       end
@@ -1181,6 +1249,12 @@ function M.git_menu(opts)
     end,
     stashes = function(action_opts)
       local view, err = M.git_stashes(action_opts)
+      if not view and err then
+        nvim.notify_error(tostring(err))
+      end
+    end,
+    reflog = function(action_opts)
+      local view, err = M.git_reflog(action_opts)
       if not view and err then
         nvim.notify_error(tostring(err))
       end

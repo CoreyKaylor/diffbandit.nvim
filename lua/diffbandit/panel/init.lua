@@ -1815,6 +1815,8 @@ function M.setup_keymaps(session)
       when = has_vcs_root, section = "Workspaces", desc = "Open Branches workspace" },
     { buf = "nav", lhs = keys.open_stashes, fn = open_workspace("git_stashes"),
       when = has_vcs_root, section = "Workspaces", desc = "Open Stashes workspace" },
+    { buf = "nav", lhs = "O", fn = open_workspace("git_reflog"),
+      when = has_vcs_root, section = "Workspaces", desc = "Open Reflog / Operation Log Time Machine" },
     { buf = "nav", lhs = keys.stash_push, fn = quick_stash,
       when = has_vcs_root and not review, section = "Staging and actions", desc = "Stash working-tree changes (with untracked)" },
     { buf = "nav", lhs = "gc", fn = run_operation_action("continue"),

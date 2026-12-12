@@ -2578,6 +2578,183 @@ function M.execute_interactive_rebase(root, base_rev, plan, opts)
   return true, "interactive rebase complete", false
 end
 
+-- ---------------------------------------------------------------------------
+-- Git Reflog / Time Machine
+
+local function classify_reflog_action(action_text)
+  local lower = vim.trim(action_text or ""):lower()
+  if lower:match("^rebase") then
+    return "rebase", "[REBASE  ]"
+  elseif lower:match("^reset") then
+    return "reset", "[RESET   ]"
+  elseif lower:match("^commit %(amend%)") then
+    return "amend", "[AMEND   ]"
+  elseif lower:match("^commit") then
+    return "commit", "[COMMIT  ]"
+  elseif lower:match("^checkout") or lower:match("^switch") then
+    return "checkout", "[CHECKOUT]"
+  elseif lower:match("^merge") then
+    return "merge", "[MERGE   ]"
+  elseif lower:match("^cherry%-pick") then
+    return "pick", "[PICK    ]"
+  elseif lower:match("^revert") then
+    return "revert", "[REVERT  ]"
+  elseif lower:match("^pull") then
+    return "pull", "[PULL    ]"
+  end
+  return "other", "[EVENT   ]"
+end
+
+local function compact_unix_age(ts)
+  local num = tonumber(ts)
+  if not num then
+    return ""
+  end
+  local diff = math.max(0, os.time() - num)
+  if diff < 60 then
+    return diff < 5 and "now" or (tostring(diff) .. "s")
+  elseif diff < 3600 then
+    return tostring(math.floor(diff / 60)) .. "m"
+  elseif diff < 86400 then
+    return tostring(math.floor(diff / 3600)) .. "h"
+  elseif diff < 86400 * 30 then
+    return tostring(math.floor(diff / 86400)) .. "d"
+  elseif diff < 86400 * 365 then
+    return tostring(math.floor(diff / (86400 * 30))) .. "mo"
+  end
+  return tostring(math.floor(diff / (86400 * 365))) .. "y"
+end
+
+function M.create_branch_at(root, name, rev)
+  name = vim.trim(name or "")
+  if name == "" then
+    return false, "branch name cannot be empty"
+  end
+  local _, err = git_output(root, { "branch", name, rev })
+  if err then
+    return false, err
+  end
+  local short = M.short_commit and M.short_commit(root, rev) or tostring(rev):sub(1, 8)
+  return true, string.format("Created rescue branch %s at %s", name, short)
+end
+
+function M.list_reflog(root, limit)
+  local lim = "-n" .. tostring(limit or 250)
+  local out, err = git_output(root, {
+    "reflog", "show", lim,
+    "--format=%gd%x1f%H%x1f%h%x1f%gs%x1f%ct%x1f%an%x1f%ai%x1f%s%x1e",
+  })
+  if not out then
+    return nil, err
+  end
+  local entries = {}
+  local idx = 0
+  for _, rec in ipairs(split_char(out, "\30")) do
+    rec = rec:gsub("^\n+", "")
+    if rec ~= "" then
+      local f = split_char(rec, "\31")
+      if #f >= 8 then
+        idx = idx + 1
+        local action_text = vim.trim(f[4] or "")
+        local kind, pill = classify_reflog_action(action_text)
+        entries[#entries + 1] = {
+          selector = vim.trim(f[1] or ""),
+          hash = vim.trim(f[2] or ""),
+          short_hash = vim.trim(f[3] or ""),
+          action_kind = kind,
+          action_pill = pill,
+          action_text = action_text,
+          age = compact_unix_age(f[5]),
+          author = vim.trim(f[6] or ""),
+          date = vim.trim(f[7] or ""),
+          subject = vim.trim(f[8] or ""),
+          is_current = idx == 1,
+        }
+      end
+    end
+  end
+  return entries, nil
+end
+
+local function diff_range_file_stats(root, left, right)
+  local ns_out = git_output(root, { "diff", "--name-status", "-M", left, right }) or ""
+  local num_out = git_output(root, { "diff", "--numstat", "-M", left, right }) or ""
+  local counts = {}
+  for _, line in ipairs(vim.split(num_out, "\n", { plain = true, trimempty = true })) do
+    local add, del, path = line:match("^([^\t]+)\t([^\t]+)\t(.+)$")
+    if path then
+      local bin = add == "-" or del == "-"
+      counts[path] = { added = tonumber(add) or 0, removed = tonumber(del) or 0, binary = bin }
+    end
+  end
+  local files = {}
+  for _, line in ipairs(vim.split(ns_out, "\n", { plain = true, trimempty = true })) do
+    local cols = vim.split(line, "\t", { plain = true })
+    if #cols >= 2 then
+      local status = cols[1]:sub(1, 1)
+      local path = (#cols >= 3 and cols[3]) or cols[2]
+      local old_path = (#cols >= 3) and cols[2] or nil
+      local c = counts[path] or { added = 0, removed = 0, binary = false }
+      files[#files + 1] = {
+        status = status,
+        path = path,
+        old_path = old_path,
+        added = c.added,
+        removed = c.removed,
+        binary = c.binary,
+      }
+    end
+  end
+  return files
+end
+
+function M.reflog_details(root, entry)
+  if not entry or not entry.hash then
+    return nil, "reflog entry is required"
+  end
+  local head_out = git_output(root, { "rev-parse", "HEAD" }) or ""
+  local head_hash = vim.trim(head_out)
+  local same = head_hash ~= "" and head_hash == entry.hash
+  local delta = same and {} or diff_range_file_stats(root, "HEAD", entry.hash)
+  local commit_files = {}
+  local cns = git_output(root, { "diff-tree", "--no-commit-id", "--name-status", "-r", "-M", "--root", entry.hash }) or ""
+  local cnum = git_output(root, { "diff-tree", "--no-commit-id", "--numstat", "-r", "-M", "--root", entry.hash }) or ""
+  local ccounts = {}
+  for _, line in ipairs(vim.split(cnum, "\n", { plain = true, trimempty = true })) do
+    local add, del, path = line:match("^([^\t]+)\t([^\t]+)\t(.+)$")
+    if path then
+      ccounts[path] = { added = tonumber(add) or 0, removed = tonumber(del) or 0, binary = (add == "-" or del == "-") }
+    end
+  end
+  for _, line in ipairs(vim.split(cns, "\n", { plain = true, trimempty = true })) do
+    local cols = vim.split(line, "\t", { plain = true })
+    if #cols >= 2 then
+      local status = cols[1]:sub(1, 1)
+      local path = (#cols >= 3 and cols[3]) or cols[2]
+      local c = ccounts[path] or { added = 0, removed = 0, binary = false }
+      commit_files[#commit_files + 1] = {
+        status = status,
+        path = path,
+        added = c.added,
+        removed = c.removed,
+        binary = c.binary,
+      }
+    end
+  end
+  return {
+    selector = entry.selector,
+    hash = entry.hash,
+    short_hash = entry.short_hash,
+    action_text = entry.action_text,
+    author = entry.author,
+    date = entry.date,
+    subject = entry.subject,
+    is_same_as_head = same,
+    delta_vs_head = delta,
+    commit_files = commit_files,
+  }, nil
+end
+
 function M.read_worktree(root, path, use_buffer)
   return read_worktree(root, path, use_buffer)
 end

@@ -197,4 +197,52 @@ do
   local ab_ok, ab_msg = git_mod.operation_abort(repo)
   assert_eq(ab_ok, true, "operation_abort restores cleanly: " .. tostring(ab_msg))
   assert_eq(git_mod.in_progress_operation(repo), nil, "in_progress_operation cleared after abort")
+
+  -- 4. Git Reflog Time Machine (`list_reflog`, `reflog_details`, `create_branch_at`, `:DiffBanditGitReflog`)
+  git_run("switch", "main")
+  write_repo_file(repo, "treasure.txt", { "never lose this" })
+  git_run("add", "treasure.txt")
+  git_run("commit", "-m", "feat: treasure commit")
+  local lost_sha = git_run("rev-parse", "HEAD")
+  git_run("reset", "--hard", "HEAD~1")
+  assert_eq(vim.fn.filereadable(repo .. "/treasure.txt"), 0, "treasure.txt dropped by reset --hard")
+
+  local reflog = assert((git_mod.list_reflog(repo, 20)))
+  assert_eq(#reflog >= 3, true, "reflog lists recent history movements")
+  assert_eq(reflog[1].action_kind, "reset", "top reflog entry classified as reset")
+  local lost_entry = nil
+  for _, e in ipairs(reflog) do
+    if e.hash == lost_sha then
+      lost_entry = e
+      break
+    end
+  end
+  assert_eq(lost_entry ~= nil, true, "dropped commit appears in reflog")
+  local rdet = assert((git_mod.reflog_details(repo, lost_entry)))
+  assert_eq(rdet.is_same_as_head, false, "dropped commit differs from current HEAD")
+  local saw_treasure = false
+  for _, f in ipairs(rdet.delta_vs_head) do
+    if f.path == "treasure.txt" then
+      saw_treasure = true
+    end
+  end
+  assert_eq(saw_treasure, true, "delta_vs_head highlights treasure.txt recovery")
+
+  -- Non-destructive rescue branch creates branch at lost commit without moving HEAD
+  local rb_create_ok, rb_create_msg = git_mod.create_branch_at(repo, "rescue/treasure", lost_sha)
+  assert_eq(rb_create_ok, true, "create_branch_at succeeds: " .. tostring(rb_create_msg))
+  assert_eq(vim.fn.filereadable(repo .. "/treasure.txt"), 0, "rescue branch does not alter HEAD/worktree")
+
+  -- Open Reflog Time Machine view, verify buffer contents & fuzzy filter
+  local rview, rverr = diffbandit.git_reflog({ root = repo })
+  assert_eq(rverr, nil, "git_reflog opens Reflog Time Machine cleanly")
+  assert_eq(rview and rview.view_kind, "reflog", "view_kind is reflog")
+  assert_all_described(rview.list_buf, "Reflog Time Machine list buffer")
+  local rtext = buf_text(rview.list_buf)
+  assert_eq(rtext:find("[RESET   ]", 1, true) ~= nil, true, "Reflog view shows [RESET   ] pill")
+  assert_eq(rtext:find("treasure commit", 1, true) ~= nil, true, "Reflog view lists dropped commit")
+  rview.set_filter("treasure")
+  local filtered_text = buf_text(rview.list_buf)
+  assert_eq(filtered_text:find("treasure commit", 1, true) ~= nil, true, "Reflog fuzzy filter finds dropped commit")
+  rview:close()
 end

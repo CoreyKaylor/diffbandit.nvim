@@ -103,14 +103,15 @@ function M.open(config, opts, callbacks)
   local tabpage = vim.api.nvim_win_get_tabpage(list_win)
   set_window_options(list_win)
 
-  local total_w = vim.api.nvim_win_get_width(list_win)
-  local details_w = math.max(36, math.floor(total_w * 0.48))
+  local total_w = math.max(vim.o.columns, vim.api.nvim_win_get_width(list_win))
+  local details_w = math.max(36, math.floor(total_w * 0.46))
   local details_win = vim.api.nvim_open_win(details_buf, false, {
     split = "right",
     win = list_win,
     width = details_w,
   })
   set_window_options(details_win)
+  pcall(vim.api.nvim_win_set_width, list_win, math.max(48, total_w - details_w - 1))
 
   local ns = vim.api.nvim_create_namespace("diffbandit_ops_view")
   local det_ns = vim.api.nvim_create_namespace("diffbandit_ops_details")
@@ -233,7 +234,7 @@ function M.open(config, opts, callbacks)
     end
     local flt = vim.trim(view.filter) ~= "" and string.format(" [/%s]", vim.trim(view.filter)) or ""
     pcall(vim.api.nvim_set_option_value, "winbar",
-      string.format(" DiffBandit jj Operation Log (%d/%d)%s  (Enter/r restore │ u undo │ / filter │ L log │ B bm │ q quit)",
+      string.format(" jj Operation Log (%d/%d)%s  %%<%%= <CR>/r restore │ u undo │ / filter │ g? help ",
         #view.ops, #view.all_ops, flt),
       { win = view.list_win })
     if view.details_win and vim.api.nvim_win_is_valid(view.details_win) then
@@ -445,6 +446,15 @@ function M.open(config, opts, callbacks)
     group = augroup,
     buffer = view.list_buf,
     callback = schedule_details,
+  })
+  vim.api.nvim_create_autocmd("VimResized", {
+    group = augroup,
+    callback = function()
+      if is_valid() and view.details_win and vim.api.nvim_win_is_valid(view.details_win) then
+        local w = vim.o.columns
+        pcall(vim.api.nvim_win_set_width, view.list_win, math.max(48, math.floor(w * 0.54)))
+      end
+    end,
   })
   vim.api.nvim_create_autocmd({ "BufWipeout", "WinClosed" }, {
     group = augroup,

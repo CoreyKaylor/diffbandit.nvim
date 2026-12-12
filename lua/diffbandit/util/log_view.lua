@@ -1471,6 +1471,15 @@ function M.open(config, opts, callbacks)
         })
       end, map_opts(buf, "Workspaces", "Open Stashes workspace"))
     end
+    if callbacks.open_reflog then
+      vim.keymap.set("n", "O", function()
+        callbacks.open_reflog({
+          root = root,
+          replace_view = browser.owns_tab and browser or nil,
+          return_tabpage = browser.owns_tab and browser.return_tabpage or nil,
+        })
+      end, map_opts(buf, "Workspaces", "Open Reflog / Operation Log Time Machine"))
+    end
     -- Leaving a review's dock; the home log has no review beside it.
     local function leave_dock(target)
       return function()

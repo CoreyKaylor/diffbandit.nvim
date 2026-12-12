@@ -327,6 +327,12 @@ end, {
   desc = "Open DiffBandit folder diff view",
 })
 
+vim.api.nvim_create_user_command("DiffBanditGitReflog", function()
+  report(diffbandit.git_reflog())
+end, {
+  desc = "Open DiffBandit Git Reflog Time Machine (or jj Operation Log)",
+})
+
 vim.api.nvim_create_user_command("DiffBanditJjOps", function()
   report(diffbandit.jj_ops())
 end, {

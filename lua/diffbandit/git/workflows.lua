@@ -4,6 +4,7 @@ local log_view = require("diffbandit.util.log_view")
 local branches_view = require("diffbandit.util.branches_view")
 local stashes_view = require("diffbandit.util.stashes_view")
 local ops_view = require("diffbandit.util.ops_view")
+local reflog_view = require("diffbandit.util.reflog_view")
 local rebase_view = require("diffbandit.util.rebase_view")
 
 local M = {}
@@ -22,6 +23,10 @@ end
 
 function M.open_ops(config, opts, callbacks)
   return ops_view.open(config, opts, callbacks)
+end
+
+function M.open_reflog(config, opts, callbacks)
+  return reflog_view.open(config, opts, callbacks)
 end
 
 function M.open_rebase(config, opts, callbacks)
@@ -62,6 +67,7 @@ function M.open_menu(root, callbacks)
     { label = "Local Changes / Commit Panel", id = "changes" },
     { label = "Branches & Divergence", id = "branches" },
     { label = "Stashes", id = "stashes" },
+    { label = "Reflog / Time Machine", id = "reflog" },
     { label = "Interactive Rebase Planner", id = "rebase" },
     { label = "Show Log", id = "log" },
     { label = "Show Current File History", id = "file_log" },
@@ -83,6 +89,8 @@ function M.open_menu(root, callbacks)
       callbacks.branches({ root = root })
     elseif action.id == "stashes" and callbacks.stashes then
       callbacks.stashes({ root = root })
+    elseif action.id == "reflog" and callbacks.reflog then
+      callbacks.reflog({ root = root })
     elseif action.id == "rebase" and callbacks.rebase then
       callbacks.rebase({ root = root })
     elseif action.id == "compare" and callbacks.compare then

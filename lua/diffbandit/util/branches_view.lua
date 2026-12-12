@@ -1292,6 +1292,15 @@ function M.open(config, opts, callbacks)
         })
       end, map_opts(buf, "Workspaces", "Open Stashes workspace"))
     end
+    if callbacks.open_reflog then
+      vim.keymap.set("n", "O", function()
+        callbacks.open_reflog({
+          root = view.root,
+          replace_view = view.owns_tab and view or nil,
+          return_tabpage = view.return_tabpage,
+        })
+      end, map_opts(buf, "Workspaces", "Open Reflog / Operation Log Time Machine"))
+    end
     if callbacks.open_panel then
       vim.keymap.set("n", "C", function()
         callbacks.open_panel({
