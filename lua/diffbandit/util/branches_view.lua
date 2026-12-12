@@ -853,6 +853,150 @@ function M.open(config, opts, callbacks)
     end
   end
 
+  local is_jj = git.kind_for_path(view.root) == "jj"
+
+  local function jj_edit_selected()
+    local branch = branch_at_cursor()
+    if not branch then
+      return
+    end
+    local ok, msg, conflicted = git.jj_edit(view.root, branch.name)
+    if not ok then
+      nvim.notify_error(tostring(msg))
+      return
+    end
+    if conflicted then
+      nvim.notify_warn(tostring(msg))
+      if callbacks.on_conflict then
+        callbacks.on_conflict(view.root)
+      end
+      return
+    end
+    nvim.notify_info(tostring(msg))
+    view.reload(branch.name)
+    if callbacks.on_repo_changed then
+      callbacks.on_repo_changed(view.root)
+    end
+  end
+
+  local function jj_set_bookmark_selected()
+    local branch = branch_at_cursor()
+    if not branch then
+      return
+    end
+    if branch.remote then
+      nvim.notify_warn("cannot move remote bookmark " .. branch.name .. " locally")
+      return
+    end
+    local items = {
+      { rev = "@", label = "Move " .. branch.name .. " to working copy @" },
+      { rev = "@-", label = "Move " .. branch.name .. " to parent @-" },
+    }
+    vim.ui.select(items, {
+      prompt = "Move bookmark " .. branch.name .. ":",
+      format_item = function(it) return it.label end,
+    }, function(choice)
+      if not choice then
+        return
+      end
+      local ok, msg = git.set_bookmark(view.root, branch.name, choice.rev)
+      if not ok then
+        nvim.notify_error(tostring(msg))
+        return
+      end
+      nvim.notify_info(tostring(msg))
+      view.reload(branch.name)
+      if callbacks.on_repo_changed then
+        callbacks.on_repo_changed(view.root)
+      end
+    end)
+  end
+
+  local function jj_track_selected()
+    local branch = branch_at_cursor()
+    if not branch then
+      return
+    end
+    if not branch.remote then
+      nvim.notify_info(branch.name .. " is already a local bookmark")
+      return
+    end
+    local ok, msg = git.track_bookmark(view.root, branch.name)
+    if not ok then
+      nvim.notify_error(tostring(msg))
+      return
+    end
+    nvim.notify_info(tostring(msg))
+    view.reload(branch.name)
+  end
+
+  local function jj_forget_selected()
+    local branch = branch_at_cursor()
+    if not branch then
+      return
+    end
+    local ok, msg = git.forget_bookmark(view.root, branch.name)
+    if not ok then
+      nvim.notify_error(tostring(msg))
+      return
+    end
+    nvim.notify_info(tostring(msg))
+    view.reload()
+    if callbacks.on_repo_changed then
+      callbacks.on_repo_changed(view.root)
+    end
+  end
+
+  local function jj_rebase_onto_selected()
+    local branch = branch_at_cursor()
+    if not branch then
+      return
+    end
+    local items = {
+      { mode = "branch", label = "Rebase current branch (-b @) onto " .. branch.name },
+      { mode = "source", label = "Rebase @ + descendants (-s @) onto " .. branch.name },
+      { mode = "revision", label = "Rebase only @ (-r @) onto " .. branch.name },
+    }
+    vim.ui.select(items, {
+      prompt = "jj rebase onto " .. branch.name .. ":",
+      format_item = function(it) return it.label end,
+    }, function(choice)
+      if not choice then
+        return
+      end
+      local ok, msg, conflicted = git.jj_rebase(view.root, choice.mode, "@", branch.name)
+      if not ok then
+        nvim.notify_error(tostring(msg))
+        return
+      end
+      if conflicted then
+        nvim.notify_warn(tostring(msg))
+        if callbacks.on_conflict then
+          callbacks.on_conflict(view.root)
+        end
+        return
+      end
+      nvim.notify_info(tostring(msg))
+      view.reload(branch.name)
+      if callbacks.on_repo_changed then
+        callbacks.on_repo_changed(view.root)
+      end
+    end)
+  end
+
+  local function jj_undo_now()
+    local ok, msg = git.jj_undo(view.root)
+    if not ok then
+      nvim.notify_error(tostring(msg))
+      return
+    end
+    nvim.notify_info(tostring(msg))
+    view.reload()
+    if callbacks.on_repo_changed then
+      callbacks.on_repo_changed(view.root)
+    end
+  end
+
   local function rebase_onto_selected()
     local branch = branch_at_cursor()
     if not branch then
@@ -1111,10 +1255,20 @@ function M.open(config, opts, callbacks)
     end, map_opts(buf, "Branches", "Clear active branch filter"))
     vim.keymap.set("n", "<Space>", checkout_selected, map_opts(buf, "Branches", "Checkout selected branch in-place"))
     vim.keymap.set("n", "n", create_branch_prompt, map_opts(buf, "Branches", "Create and checkout a new branch"))
-    vim.keymap.set("n", "d", function() delete_selected(false) end, map_opts(buf, "Branches", "Delete branch (-d)"))
-    vim.keymap.set("n", "D", function() delete_selected(true) end, map_opts(buf, "Branches", "Force delete branch (-D)"))
-    vim.keymap.set("n", "m", merge_selected, map_opts(buf, "Branches", "Merge selected branch into current branch"))
-    vim.keymap.set("n", "r", rebase_onto_selected, map_opts(buf, "Rebase", "Rebase current branch onto selected branch (interactive or standard)"))
+    vim.keymap.set("n", "d", function() delete_selected(false) end, map_opts(buf, "Branches", is_jj and "Delete bookmark" or "Delete branch (-d)"))
+    if is_jj then
+      vim.keymap.set("n", "D", jj_forget_selected, map_opts(buf, "jj", "Forget bookmark (jj bookmark forget)"))
+      vim.keymap.set("n", "e", jj_edit_selected, map_opts(buf, "jj", "Edit bookmark change (jj edit)"))
+      vim.keymap.set("n", "m", jj_set_bookmark_selected, map_opts(buf, "jj", "Move/set bookmark to @ or @-"))
+      vim.keymap.set("n", "M", merge_selected, map_opts(buf, "jj", "Create merge change (@ + bookmark)"))
+      vim.keymap.set("n", "t", jj_track_selected, map_opts(buf, "jj", "Track remote bookmark"))
+      vim.keymap.set("n", "r", jj_rebase_onto_selected, map_opts(buf, "jj", "Rebase onto selected bookmark"))
+      vim.keymap.set("n", "u", jj_undo_now, map_opts(buf, "jj", "Undo last jj operation (jj undo)"))
+    else
+      vim.keymap.set("n", "D", function() delete_selected(true) end, map_opts(buf, "Branches", "Force delete branch (-D)"))
+      vim.keymap.set("n", "m", merge_selected, map_opts(buf, "Branches", "Merge selected branch into current branch"))
+      vim.keymap.set("n", "r", rebase_onto_selected, map_opts(buf, "Rebase", "Rebase current branch onto selected branch (interactive or standard)"))
+    end
     vim.keymap.set("n", "f", run_fetch, map_opts(buf, "Remote", "Fetch all remotes (--prune)"))
     vim.keymap.set("n", "p", run_pull, map_opts(buf, "Remote", "Pull current branch (--ff-only)"))
     vim.keymap.set("n", "P", run_push, map_opts(buf, "Remote", "Push current branch"))

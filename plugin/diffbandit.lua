@@ -327,6 +327,12 @@ end, {
   desc = "Open DiffBandit folder diff view",
 })
 
+vim.api.nvim_create_user_command("DiffBanditJjOps", function()
+  report(diffbandit.jj_ops())
+end, {
+  desc = "Open DiffBandit Jujutsu Operation Log (time machine)",
+})
+
 vim.api.nvim_create_user_command("DiffBanditClose", function()
   diffbandit.close()
 end, {

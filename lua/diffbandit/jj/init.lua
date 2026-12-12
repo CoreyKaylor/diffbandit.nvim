@@ -833,24 +833,40 @@ function M.list_branches(root)
   return branches, nil
 end
 
+local function default_trunk_ref(root)
+  local ids = commit_ids(root, "trunk()") or {}
+  local is_root = #ids == 0 or ids[1]:match("^0+$") ~= nil
+  if not is_root then
+    return "trunk()"
+  end
+  for _, cand in ipairs({ "main", "master", "trunk" }) do
+    local cids = commit_ids(root, cand)
+    if cids and #cids > 0 then
+      return cand
+    end
+  end
+  return "trunk()"
+end
+
 function M.branch_details(root, branch)
   local name = type(branch) == "table" and branch.name or tostring(branch or "")
   if name == "" then
     return nil, "bookmark name is required"
   end
-  local base_ref = "trunk()"
+  local base_ref = default_trunk_ref(root)
   local mb = M.merge_base(root, base_ref, name)
-  local ahead = #(commit_ids(root, base_ref .. ".." .. name) or {})
-  local behind = #(commit_ids(root, name .. ".." .. base_ref) or {})
-  local commits = M.log(root, { rev = "(" .. name .. " | " .. base_ref .. ") ~ ancestors(" .. (mb or base_ref) .. "-)", max_count = 14 }) or {}
+  local ahead = #(commit_ids(root, "(" .. base_ref .. ")..(" .. name .. ")") or {})
+  local behind = #(commit_ids(root, "(" .. name .. ")..(" .. base_ref .. ")") or {})
+  local commits = M.log(root, { rev = "((" .. name .. ") | (" .. base_ref .. ")) ~ ancestors(" .. (mb or base_ref) .. "-)", max_count = 14 }) or {}
+  local mb_meta = mb and M.commit_metadata(root, mb) or nil
   return {
     name = name,
     current = type(branch) == "table" and branch.current == true or false,
     remote = type(branch) == "table" and branch.remote == true or false,
     base_ref = base_ref,
     merge_base_hash = mb,
-    merge_base_short = mb and mb:sub(1, 8) or nil,
-    merge_base_subject = "",
+    merge_base_short = (mb_meta and mb_meta.change_id) or (mb and mb:sub(1, 8)) or nil,
+    merge_base_subject = mb_meta and mb_meta.subject or "",
     ahead_base = ahead,
     behind_base = behind,
     is_merged = mb ~= nil and ahead == 0,
@@ -1415,6 +1431,264 @@ function M.merge_host()
       session:refresh_git_queue(session.path)
     end,
   }
+end
+
+-- ---------------------------------------------------------------------------
+-- First-class Jujutsu change/history operations & Operation Log
+
+local function compact_jj_age(raw)
+  local s = trim(raw or "")
+  if s == "" or s == "now" then
+    return "now"
+  end
+  local num, unit = s:match("^(%d+)%s+(%a+)")
+  if not num or not unit then
+    return s
+  end
+  local suffix = unit:match("^sec") and "s"
+    or unit:match("^min") and "m"
+    or unit:match("^hour") and "h"
+    or unit:match("^day") and "d"
+    or unit:match("^week") and "w"
+    or unit:match("^month") and "mo"
+    or unit:match("^year") and "y"
+  return suffix and (num .. suffix) or s
+end
+
+local function short_rev(root, rev)
+  if type(rev) == "string" and #rev >= 16 and rev:match("^[0-9a-fA-F]+$") then
+    local out = jj_read(root, { "log", "-r", rev, "--no-graph", "-T", "change_id.shortest(8)" })
+    if out and trim(out) ~= "" then
+      return trim(out)
+    end
+    return rev:sub(1, 8)
+  end
+  return tostring(rev or "")
+end
+
+function M.jj_new(root, revs, opts)
+  opts = opts or {}
+  local args = { "new" }
+  if opts.insert_before then
+    args[#args + 1] = "--insert-before"
+    args[#args + 1] = opts.insert_before
+  end
+  if opts.insert_after then
+    args[#args + 1] = "--insert-after"
+    args[#args + 1] = opts.insert_after
+  end
+  for _, rev in ipairs(revs or {}) do
+    args[#args + 1] = rev
+  end
+  local _, err = jj_output(root, args)
+  if err then
+    return false, err, false
+  end
+  local conflicted = M.has_unmerged(root)
+  local label = opts.insert_before and ("Inserted new change before " .. short_rev(root, opts.insert_before))
+    or opts.insert_after and ("Inserted new change after " .. short_rev(root, opts.insert_after))
+    or (#(revs or {}) > 1 and ("Created merge change on " .. table.concat(revs, " + ")))
+    or (#(revs or {}) == 1 and ("Created new change on " .. short_rev(root, revs[1])))
+    or "Created new change"
+  return true, label, conflicted
+end
+
+function M.jj_edit(root, rev)
+  local label = short_rev(root, rev)
+  local _, err = jj_output(root, { "edit", rev })
+  if err then
+    return false, err, false
+  end
+  local conflicted = M.has_unmerged(root)
+  if conflicted then
+    return true, string.format("Editing %s — conflict detected", label), true
+  end
+  return true, "Now editing " .. label, false
+end
+
+function M.jj_describe(root, rev, message)
+  local label = short_rev(root, rev)
+  local _, err = jj_output(root, { "describe", "-r", rev, "-m", message or "" })
+  if err then
+    return false, err
+  end
+  return true, "Updated description for " .. label
+end
+
+function M.jj_squash(root, from_rev, into_rev)
+  local label = short_rev(root, from_rev)
+  local args = { "squash", "--from", from_rev, "--use-destination-message" }
+  if into_rev and into_rev ~= "" then
+    args[#args + 1] = "--into"
+    args[#args + 1] = into_rev
+  end
+  local _, err = jj_output(root, args)
+  if err then
+    return false, err, false
+  end
+  local conflicted = M.has_unmerged(root)
+  local msg = into_rev and string.format("Squashed %s into %s", label, short_rev(root, into_rev))
+    or string.format("Squashed %s into its parent", label)
+  return true, msg, conflicted
+end
+
+function M.jj_abandon(root, rev)
+  local label = short_rev(root, rev)
+  local _, err = jj_output(root, { "abandon", rev })
+  if err then
+    return false, err
+  end
+  return true, string.format("Abandoned %s (use u / :DiffBanditJjOps to undo)", label)
+end
+
+function M.jj_duplicate(root, rev, onto)
+  local label = short_rev(root, rev)
+  local args = { "duplicate", rev }
+  if onto and onto ~= "" then
+    args[#args + 1] = "--onto"
+    args[#args + 1] = onto
+  end
+  local _, err = jj_output(root, args)
+  if err then
+    return false, err
+  end
+  return true, onto and string.format("Duplicated %s onto %s", label, short_rev(root, onto))
+    or ("Duplicated " .. label)
+end
+
+function M.jj_revert(root, rev, onto)
+  local label = short_rev(root, rev)
+  onto = onto or "@"
+  local _, err = jj_output(root, { "revert", "-r", rev, "--onto", onto })
+  if err then
+    return false, err, false
+  end
+  local conflicted = M.has_unmerged(root)
+  return true, string.format("Reverted %s onto %s", label, short_rev(root, onto)), conflicted
+end
+
+function M.jj_rebase(root, mode, rev, onto)
+  local label = short_rev(root, rev)
+  local flag = mode == "revision" and "-r" or (mode == "source" and "-s" or "-b")
+  local _, err = jj_output(root, { "rebase", flag, rev, "--onto", onto })
+  if err then
+    return false, err, false
+  end
+  local conflicted = M.has_unmerged(root)
+  return true, string.format("Rebased %s onto %s", label, short_rev(root, onto)), conflicted
+end
+
+function M.jj_undo(root)
+  local _, err = jj_output(root, { "undo" })
+  if err then
+    return false, err
+  end
+  return true, "Undid last jj operation"
+end
+
+function M.set_bookmark(root, name, rev)
+  name = trim(name or "")
+  if name == "" then
+    return false, "bookmark name is required"
+  end
+  local _, err = jj_output(root, { "bookmark", "set", name, "-r", rev or "@", "--allow-backwards" })
+  if err then
+    return false, err
+  end
+  return true, string.format("Moved bookmark %s -> %s", name, short_rev(root, rev or "@"))
+end
+
+function M.track_bookmark(root, name_at_remote)
+  local _, err = jj_output(root, { "bookmark", "track", name_at_remote })
+  if err then
+    return false, err
+  end
+  return true, "Tracking remote bookmark " .. tostring(name_at_remote)
+end
+
+function M.forget_bookmark(root, name)
+  local _, err = jj_output(root, { "bookmark", "forget", name })
+  if err then
+    return false, err
+  end
+  return true, "Forgot bookmark " .. tostring(name)
+end
+
+function M.merge_branch(root, name)
+  return M.jj_new(root, { "@", name })
+end
+
+function M.fetch_async(root, callback)
+  vim.schedule(function()
+    local _, err = jj_output(root, { "git", "fetch" })
+    callback(err == nil, err or "fetched jj git remotes")
+  end)
+end
+
+function M.pull_async(root, callback)
+  M.fetch_async(root, callback)
+end
+
+function M.push_async(root, opts, callback)
+  opts = opts or {}
+  vim.schedule(function()
+    local args = { "git", "push" }
+    if opts.bookmark and opts.bookmark ~= "" then
+      args[#args + 1] = "-b"
+      args[#args + 1] = opts.bookmark
+    end
+    local _, err = jj_output(root, args)
+    callback(err == nil, err or "pushed jj bookmarks")
+  end)
+end
+
+function M.list_ops(root, limit)
+  local tmpl = table.concat({
+    "id",
+    "id.short(12)",
+    'if(current_operation, "1", "0")',
+    "time.start().ago()",
+    "user",
+    "description.first_line()",
+  }, ' ++ "\\x1f" ++ ') .. ' ++ "\\x1e"'
+  local out, err = jj_read(root, { "op", "log", "-n", tostring(limit or 200), "--no-graph", "-T", tmpl })
+  if not out then
+    return nil, err
+  end
+  local ops = {}
+  for _, rec in ipairs(git._private.split_char(out, "\30")) do
+    rec = rec:gsub("^\n+", "")
+    if rec ~= "" then
+      local f = git._private.split_char(rec, "\31")
+      if f[1] and f[1] ~= "" then
+        ops[#ops + 1] = {
+          id = trim(f[1]),
+          short_id = trim(f[2] or f[1]:sub(1, 12)),
+          is_current = trim(f[3] or "") == "1",
+          age = compact_jj_age(f[4] or ""),
+          user = trim(f[5] or ""),
+          description = (f[6] and trim(f[6]) ~= "" and trim(f[6])) or "(operation)",
+        }
+      end
+    end
+  end
+  return ops, nil
+end
+
+function M.op_show(root, op_id)
+  local out, err = jj_read(root, { "op", "show", "--no-graph", op_id })
+  if not out then
+    return nil, err
+  end
+  return text.split_lines(out), nil
+end
+
+function M.op_restore(root, op_id)
+  local _, err = jj_output(root, { "op", "restore", op_id })
+  if err then
+    return false, err
+  end
+  return true, "Restored repo to operation " .. tostring(op_id):sub(1, 12) .. " (use u to undo)"
 end
 
 return M

@@ -1042,12 +1042,49 @@ function M.git_branches(opts)
   return view, err
 end
 
+function M.jj_ops(opts)
+  opts = opts or {}
+  local replace_view = opts.replace_view
+  local config = state.get_config()
+  ensure_highlights(config)
+  local root = git_mod.root(opts)
+  local existing = root and find_open_view("ops", root) or nil
+  if existing and type(existing.focus) == "function" then
+    existing:focus()
+    close_replaced_view(replace_view, existing)
+    return existing, nil
+  end
+  local view, err = git_workflows.open_ops(config, opts, {
+    open_log = function(action_opts)
+      local browser, lerr = M.git_log(action_opts)
+      if not browser and lerr then
+        nvim.notify_error(tostring(lerr))
+      end
+    end,
+    open_branches = function(action_opts)
+      local bview, berr = M.git_branches(action_opts)
+      if not bview and berr then
+        nvim.notify_error(tostring(berr))
+      end
+    end,
+    open_panel = open_or_focus_changes,
+    on_repo_changed = refresh_repo_sessions,
+  })
+  if view then
+    close_replaced_view(replace_view, view)
+  end
+  return view, err
+end
+
 function M.git_stashes(opts)
   opts = opts or {}
   local replace_view = opts.replace_view
   local config = state.get_config()
   ensure_highlights(config)
   local root = git_mod.root(opts)
+  if root and git_mod.kind_for_path(root) == "jj" then
+    return M.jj_ops(opts)
+  end
   local existing = root and find_open_view("stashes", root) or nil
   if existing and type(existing.focus) == "function" then
     existing:focus()

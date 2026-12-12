@@ -1025,6 +1025,8 @@ function M.open(config, opts, callbacks)
     end)
   end
 
+  local is_jj = git.kind_for_path(root) == "jj"
+
   local function finish_history_op(ok, msg, conflicted)
     if not ok then
       nvim.notify_error(tostring(msg))
@@ -1043,6 +1045,254 @@ function M.open(config, opts, callbacks)
     if callbacks.on_repo_changed then
       callbacks.on_repo_changed(root)
     end
+  end
+
+  local function jj_prompt_revset()
+    vim.ui.input({
+      prompt = "jj revset (blank=default, e.g. all() / mutable() / conflicts() / trunk()..@): ",
+      default = browser.opts.rev or "",
+    }, function(input)
+      if input == nil then
+        return
+      end
+      local trimmed = vim.trim(input)
+      local prev_rev = browser.opts.rev
+      local prev_all = browser.opts.all
+      if trimmed == "" or trimmed == "default" then
+        browser.opts.rev = nil
+        browser.opts.all = false
+      else
+        browser.opts.rev = trimmed
+        browser.opts.all = false
+      end
+      local next_commits, rerr = git.log(root, browser.opts)
+      if not next_commits then
+        browser.opts.rev = prev_rev
+        browser.opts.all = prev_all
+        nvim.notify_error("revset error: " .. tostring(rerr))
+        return
+      end
+      browser.all_commits = next_commits
+      apply_filter(browser)
+      browser.details_cache = {}
+      browser.details_hash = nil
+      load_stats(browser)
+      render_log(browser)
+      for _, win in ipairs(M.list_windows(browser)) do
+        pcall(vim.api.nvim_win_set_cursor, win, { #browser.commits > 0 and 2 or 1, 0 })
+      end
+      show_details(browser)
+    end)
+  end
+
+  local function jj_new_at_cursor()
+    local commit = commit_at_cursor(browser)
+    if not commit then
+      return
+    end
+    local cid = commit.change_id or commit.short_hash or ""
+    local items = {
+      { id = "on", label = "New change on top of " .. cid .. " (jj new)" },
+      { id = "before", label = "Insert new change BEFORE " .. cid .. " (--insert-before)" },
+      { id = "after", label = "Insert new change AFTER " .. cid .. " (--insert-after)" },
+      { id = "merge", label = "Create merge change @ + " .. cid .. " (jj new @ <rev>)" },
+    }
+    vim.ui.select(items, {
+      prompt = "New jj change from " .. cid .. ":",
+      format_item = function(it) return it.label end,
+    }, function(choice)
+      if not choice then
+        return
+      end
+      local ok, msg, conflicted
+      if choice.id == "on" then
+        ok, msg, conflicted = git.jj_new(root, { commit.hash })
+      elseif choice.id == "before" then
+        ok, msg, conflicted = git.jj_new(root, {}, { insert_before = commit.hash })
+      elseif choice.id == "after" then
+        ok, msg, conflicted = git.jj_new(root, {}, { insert_after = commit.hash })
+      elseif choice.id == "merge" then
+        ok, msg, conflicted = git.jj_new(root, { "@", commit.hash })
+      end
+      finish_history_op(ok, msg, conflicted)
+    end)
+  end
+
+  local function jj_edit_at_cursor()
+    local commit = commit_at_cursor(browser)
+    if not commit then
+      return
+    end
+    if commit.immutable then
+      nvim.notify_warn((commit.change_id or commit.short_hash or "") .. " is immutable — press n to start a new change on top")
+      return
+    end
+    local ok, msg, conflicted = git.jj_edit(root, commit.hash)
+    finish_history_op(ok, msg, conflicted)
+  end
+
+  local function jj_describe_at_cursor()
+    local commit = commit_at_cursor(browser)
+    if not commit then
+      return
+    end
+    if commit.immutable then
+      nvim.notify_warn((commit.change_id or commit.short_hash or "") .. " is immutable")
+      return
+    end
+    local cid = commit.change_id or commit.short_hash or ""
+    vim.ui.input({
+      prompt = "Describe " .. cid .. ": ",
+      default = (commit.description or ""):gsub("\n+$", ""),
+    }, function(input)
+      if input == nil then
+        return
+      end
+      local ok, msg = git.jj_describe(root, commit.hash, input)
+      finish_history_op(ok, msg, false)
+    end)
+  end
+
+  local function jj_squash_at_cursor()
+    local commit = commit_at_cursor(browser)
+    if not commit then
+      return
+    end
+    if commit.immutable then
+      nvim.notify_warn((commit.change_id or commit.short_hash or "") .. " is immutable")
+      return
+    end
+    local cid = commit.change_id or commit.short_hash or ""
+    local items = {
+      { id = "parent", label = "Squash " .. cid .. " into its parent" },
+    }
+    if not commit.working_copy then
+      items[#items + 1] = { id = "wc", label = "Squash " .. cid .. " into working copy @" }
+    end
+    vim.ui.select(items, {
+      prompt = "Squash " .. cid .. ":",
+      format_item = function(it) return it.label end,
+    }, function(choice)
+      if not choice then
+        return
+      end
+      local ok, msg, conflicted = git.jj_squash(root, commit.hash, choice.id == "wc" and "@" or nil)
+      finish_history_op(ok, msg, conflicted)
+    end)
+  end
+
+  local function jj_abandon_at_cursor()
+    local commit = commit_at_cursor(browser)
+    if not commit then
+      return
+    end
+    if commit.immutable then
+      nvim.notify_warn((commit.change_id or commit.short_hash or "") .. " is immutable")
+      return
+    end
+    local cid = commit.change_id or commit.short_hash or ""
+    local confirm = vim.fn.confirm(
+      string.format("Abandon change %s (%s)?\n(Reversible anytime with u / :DiffBanditJjOps)", cid, commit.subject or ""),
+      "&Abandon\n&Cancel",
+      2
+    )
+    if confirm ~= 1 then
+      return
+    end
+    local ok, msg = git.jj_abandon(root, commit.hash)
+    finish_history_op(ok, msg, false)
+  end
+
+  local function jj_duplicate_at_cursor()
+    local commit = commit_at_cursor(browser)
+    if not commit then
+      return
+    end
+    local cid = commit.change_id or commit.short_hash or ""
+    local items = {
+      { id = "wc", label = "Duplicate " .. cid .. " onto @ (cherry-pick style)" },
+      { id = "here", label = "Duplicate " .. cid .. " in place (same parent)" },
+    }
+    vim.ui.select(items, {
+      prompt = "Duplicate " .. cid .. ":",
+      format_item = function(it) return it.label end,
+    }, function(choice)
+      if not choice then
+        return
+      end
+      local ok, msg = git.jj_duplicate(root, commit.hash, choice.id == "wc" and "@" or nil)
+      finish_history_op(ok, msg, false)
+    end)
+  end
+
+  local function jj_revert_at_cursor()
+    local commit = commit_at_cursor(browser)
+    if not commit then
+      return
+    end
+    local cid = commit.change_id or commit.short_hash or ""
+    local ok, msg, conflicted = git.jj_revert(root, commit.hash, "@")
+    finish_history_op(ok, msg, conflicted)
+  end
+
+  local function jj_rebase_at_cursor()
+    local commit = commit_at_cursor(browser)
+    if not commit then
+      return
+    end
+    if commit.immutable then
+      nvim.notify_warn((commit.change_id or commit.short_hash or "") .. " is immutable")
+      return
+    end
+    local cid = commit.change_id or commit.short_hash or ""
+    local items = {
+      { mode = "branch", onto = "trunk()", label = "Rebase branch (-b " .. cid .. ") onto trunk()" },
+      { mode = "source", onto = "trunk()", label = "Rebase subtree (-s " .. cid .. ") onto trunk()" },
+      { mode = "revision", onto = "trunk()", label = "Rebase single change (-r " .. cid .. ") onto trunk()" },
+      { mode = "source", onto = nil, label = "Rebase subtree (-s " .. cid .. ") onto custom revset..." },
+      { mode = "revision", onto = nil, label = "Rebase single change (-r " .. cid .. ") onto custom revset..." },
+    }
+    vim.ui.select(items, {
+      prompt = "Rebase " .. cid .. ":",
+      format_item = function(it) return it.label end,
+    }, function(choice)
+      if not choice then
+        return
+      end
+      if choice.onto then
+        local ok, msg, conflicted = git.jj_rebase(root, choice.mode, commit.hash, choice.onto)
+        finish_history_op(ok, msg, conflicted)
+      else
+        vim.ui.input({ prompt = "Rebase " .. cid .. " onto revset/bookmark: ", default = "trunk()" }, function(dest)
+          if dest and vim.trim(dest) ~= "" then
+            local ok, msg, conflicted = git.jj_rebase(root, choice.mode, commit.hash, vim.trim(dest))
+            finish_history_op(ok, msg, conflicted)
+          end
+        end)
+      end
+    end)
+  end
+
+  local function jj_bookmark_at_cursor()
+    local commit = commit_at_cursor(browser)
+    if not commit then
+      return
+    end
+    local cid = commit.change_id or commit.short_hash or ""
+    vim.ui.input({
+      prompt = "Set / create bookmark at " .. cid .. ": ",
+      default = (commit.bookmarks and commit.bookmarks[1]) or "",
+    }, function(name)
+      if name and vim.trim(name) ~= "" then
+        local ok, msg = git.set_bookmark(root, vim.trim(name), commit.hash)
+        finish_history_op(ok, msg, false)
+      end
+    end)
+  end
+
+  local function jj_undo_now()
+    local ok, msg = git.jj_undo(root)
+    finish_history_op(ok, msg, false)
   end
 
   local function cherry_pick_at_cursor()
@@ -1171,21 +1421,37 @@ function M.open(config, opts, callbacks)
         browser.set_filter("")
       end
     end, map_opts(buf, "Log", "Clear active commit filter"))
-    if keys.cherry_pick ~= false then
-      vim.keymap.set("n", keys.cherry_pick or "y", cherry_pick_at_cursor,
-        map_opts(buf, "History", "Cherry-pick selected commit onto current branch"))
-    end
-    if keys.revert ~= false then
-      vim.keymap.set("n", keys.revert or "v", revert_at_cursor,
-        map_opts(buf, "History", "Revert selected commit"))
-    end
-    if keys.reset ~= false then
-      vim.keymap.set("n", keys.reset or "X", reset_at_cursor,
-        map_opts(buf, "History", "Reset current branch to selected commit (soft/mixed/hard)"))
-    end
-    if callbacks.open_rebase and keys.interactive_rebase ~= false then
-      vim.keymap.set("n", keys.interactive_rebase or "i", rebase_from_cursor,
-        map_opts(buf, "Rebase", "Interactive rebase from selected commit to HEAD"))
+    if is_jj then
+      vim.keymap.set("n", ":", jj_prompt_revset, map_opts(buf, "jj", "Set custom jj revset expression"))
+      vim.keymap.set("n", "n", jj_new_at_cursor, map_opts(buf, "jj", "New change (on / before / after / merge)"))
+      vim.keymap.set("n", "e", jj_edit_at_cursor, map_opts(buf, "jj", "Edit selected change (opens 3-way merge on conflict)"))
+      vim.keymap.set("n", "d", jj_describe_at_cursor, map_opts(buf, "jj", "Describe selected change"))
+      vim.keymap.set("n", "s", jj_squash_at_cursor, map_opts(buf, "jj", "Squash selected change into parent or @"))
+      vim.keymap.set("n", "r", jj_rebase_at_cursor, map_opts(buf, "jj", "Rebase change / branch / subtree"))
+      vim.keymap.set("n", "i", jj_rebase_at_cursor, map_opts(buf, "jj", "Rebase change / branch / subtree"))
+      vim.keymap.set("n", "y", jj_duplicate_at_cursor, map_opts(buf, "jj", "Duplicate change (onto @ or in place)"))
+      vim.keymap.set("n", "v", jj_revert_at_cursor, map_opts(buf, "jj", "Revert change onto @"))
+      vim.keymap.set("n", "D", jj_abandon_at_cursor, map_opts(buf, "jj", "Abandon selected change"))
+      vim.keymap.set("n", "X", jj_abandon_at_cursor, map_opts(buf, "jj", "Abandon selected change"))
+      vim.keymap.set("n", "b", jj_bookmark_at_cursor, map_opts(buf, "jj", "Set or create bookmark at change"))
+      vim.keymap.set("n", "u", jj_undo_now, map_opts(buf, "jj", "Undo last jj operation (jj undo)"))
+    else
+      if keys.cherry_pick ~= false then
+        vim.keymap.set("n", keys.cherry_pick or "y", cherry_pick_at_cursor,
+          map_opts(buf, "History", "Cherry-pick selected commit onto current branch"))
+      end
+      if keys.revert ~= false then
+        vim.keymap.set("n", keys.revert or "v", revert_at_cursor,
+          map_opts(buf, "History", "Revert selected commit"))
+      end
+      if keys.reset ~= false then
+        vim.keymap.set("n", keys.reset or "X", reset_at_cursor,
+          map_opts(buf, "History", "Reset current branch to selected commit (soft/mixed/hard)"))
+      end
+      if callbacks.open_rebase and keys.interactive_rebase ~= false then
+        vim.keymap.set("n", keys.interactive_rebase or "i", rebase_from_cursor,
+          map_opts(buf, "Rebase", "Interactive rebase from selected commit to HEAD"))
+      end
     end
     if callbacks.open_branches then
       vim.keymap.set("n", keys.open_branches or "B", function()

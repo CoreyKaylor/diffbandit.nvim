@@ -3,6 +3,7 @@ local nvim = require("diffbandit.util.nvim")
 local log_view = require("diffbandit.util.log_view")
 local branches_view = require("diffbandit.util.branches_view")
 local stashes_view = require("diffbandit.util.stashes_view")
+local ops_view = require("diffbandit.util.ops_view")
 local rebase_view = require("diffbandit.util.rebase_view")
 
 local M = {}
@@ -17,6 +18,10 @@ end
 
 function M.open_stashes(config, opts, callbacks)
   return stashes_view.open(config, opts, callbacks)
+end
+
+function M.open_ops(config, opts, callbacks)
+  return ops_view.open(config, opts, callbacks)
 end
 
 function M.open_rebase(config, opts, callbacks)

@@ -508,5 +508,54 @@ vim.defer_fn(act, 100)]]
     vim.env.DIFFBANDIT_NVIM = saved_nvim
   end
 
+  -- First-class Jujutsu workbench operations, Bookmarks divergence, and Operation Log (`:DiffBanditJjOps`).
+  do
+    local wrepo = make_jj_repo()
+    write(wrepo, "lib.txt", { "v1" })
+    jj_run({ "describe", "-m", "chore: base" }, wrepo)
+    jj_run({ "bookmark", "create", "main", "-r", "@" }, wrepo)
+
+    local ok_new = vcs.jj_new(wrepo, { "main" })
+    assert_eq(ok_new, true, "jj_new creates a new change")
+    write(wrepo, "lib.txt", { "v2" })
+    local ok_desc = vcs.jj_describe(wrepo, "@", "feat: v2")
+    assert_eq(ok_desc, true, "jj_describe updates change description")
+    local ok_bm = vcs.set_bookmark(wrepo, "feat/v2", "@")
+    assert_eq(ok_bm, true, "set_bookmark creates/moves bookmark")
+
+    -- Branch details falls back to local `main` when trunk() is root().
+    local details = assert((vcs.branch_details(wrepo, { name = "feat/v2", current = true })))
+    assert_eq(details.base_ref, "main", "local-only jj repo uses main as divergence base")
+    assert_eq(details.ahead_base, 1, "feat/v2 is 1 change ahead of main")
+
+    -- Duplicate, abandon, and recover via jj_undo.
+    local ok_dup = vcs.jj_duplicate(wrepo, "@", nil)
+    assert_eq(ok_dup, true, "jj_duplicate succeeds")
+    local before_undo_ops = assert((vcs.list_ops(wrepo, 20)))
+    assert_eq(#before_undo_ops >= 4, true, "list_ops returns jj operation history")
+    assert_eq(before_undo_ops[1].is_current, true, "latest op is marked current")
+
+    local show_lines = assert((vcs.op_show(wrepo, before_undo_ops[1].id)))
+    assert_eq(#show_lines > 0, true, "op_show returns rendered operation details")
+
+    -- Open Operation Log view (`diffbandit.jj_ops` / `diffbandit.git_stashes` auto-route).
+    local diffbandit = require("diffbandit")
+    local ops_view, ops_err = diffbandit.git_stashes({ root = wrepo })
+    assert_eq(ops_err, nil, "git_stashes auto-routes to jj Operation Log in jj repos")
+    assert_eq(ops_view and ops_view.kind, "ops", "opened view is ops workspace")
+    local list_lines = vim.api.nvim_buf_get_lines(ops_view.list_buf, 0, -1, false)
+    assert_eq(#list_lines >= 4, true, "ops_view renders operation rows")
+    ops_view.set_filter("describe")
+    local filtered = vim.api.nvim_buf_get_lines(ops_view.list_buf, 0, -1, false)
+    assert_eq(#filtered >= 1 and filtered[1]:find("describe", 1, true) ~= nil, true, "ops_view fuzzy filter matches describe op")
+    ops_view:close()
+
+    -- Restore an earlier op and undo back.
+    local ok_restore = vcs.op_restore(wrepo, before_undo_ops[3].id)
+    assert_eq(ok_restore, true, "op_restore succeeds")
+    local ok_undo = vcs.jj_undo(wrepo)
+    assert_eq(ok_undo, true, "jj_undo restores cleanly")
+  end
+
   vim.env.JJ_CONFIG = saved_jj_config
 end
