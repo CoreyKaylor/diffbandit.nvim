@@ -53,6 +53,7 @@ local specs = {
   "45_kitty.lua",
   "46_kitty_tmux.lua",
   "50_jj.lua",
+  "65_workspaces.lua",
 }
 
 -- DIFFBANDIT_SPECS=20,45 runs only specs whose numeric prefix is listed

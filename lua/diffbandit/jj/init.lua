@@ -815,6 +815,7 @@ function M.list_branches(root)
         refname = name,
         name = name,
         oid = oid ~= "" and oid or nil,
+        short_hash = oid ~= "" and oid or nil,
         current = oid ~= "" and near[oid:sub(1, 12)] == true,
         remote = remote == "remote",
       }
@@ -824,9 +825,63 @@ function M.list_branches(root)
     if a.current ~= b.current then
       return a.current == true
     end
+    if a.remote ~= b.remote then
+      return a.remote ~= true
+    end
     return a.name < b.name
   end)
   return branches, nil
+end
+
+function M.branch_details(root, branch)
+  local name = type(branch) == "table" and branch.name or tostring(branch or "")
+  if name == "" then
+    return nil, "bookmark name is required"
+  end
+  local base_ref = "trunk()"
+  local mb = M.merge_base(root, base_ref, name)
+  local ahead = #(commit_ids(root, base_ref .. ".." .. name) or {})
+  local behind = #(commit_ids(root, name .. ".." .. base_ref) or {})
+  local commits = M.log(root, { rev = "(" .. name .. " | " .. base_ref .. ") ~ ancestors(" .. (mb or base_ref) .. "-)", max_count = 14 }) or {}
+  return {
+    name = name,
+    current = type(branch) == "table" and branch.current == true or false,
+    remote = type(branch) == "table" and branch.remote == true or false,
+    base_ref = base_ref,
+    merge_base_hash = mb,
+    merge_base_short = mb and mb:sub(1, 8) or nil,
+    merge_base_subject = "",
+    ahead_base = ahead,
+    behind_base = behind,
+    is_merged = mb ~= nil and ahead == 0,
+    divergence_commits = commits,
+    changed_files = {},
+  }, nil
+end
+
+function M.branch_details_async(root, branch, callback)
+  vim.schedule(function()
+    local details, err = M.branch_details(root, branch)
+    callback(details, err)
+  end)
+end
+
+function M.create_branch(root, name)
+  name = vim.trim(name or "")
+  if name == "" then
+    return false, "bookmark name is required"
+  end
+  local _, err = jj_output(root, { "bookmark", "create", name })
+  return err == nil, err
+end
+
+function M.delete_branch(root, name)
+  name = vim.trim(name or "")
+  if name == "" then
+    return false, "bookmark name is required"
+  end
+  local _, err = jj_output(root, { "bookmark", "delete", name })
+  return err == nil, err
 end
 
 -- "Checkout" in jj: start a new change on top of rev (the working copy is

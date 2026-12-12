@@ -25,7 +25,7 @@ function CommitPanel.start(config, queue, opts)
   self.start_diff = opts.start_diff
   self.start_merge = opts.start_merge
   self.panel = {
-    nav_buf = create_buffer("nofile"),
+    nav_buf = create_buffer("nofile", "diffbandit-changes-" .. tostring(self.id)),
     commit_buf = create_buffer("acwrite", "diffbandit-commit-" .. tostring(self.id)),
     message_lines = { "" },
     amend = false,

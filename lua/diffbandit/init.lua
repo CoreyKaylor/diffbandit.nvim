@@ -440,7 +440,8 @@ local function git_config_for(config)
   })
 end
 
-local function start_review_queue(queue)
+local function start_review_queue(queue, opts)
+  opts = opts or {}
   local loaded, load_err = load_queue_entry(queue, queue.index or 1, 1)
   if not loaded then
     return nil, load_err
@@ -452,6 +453,7 @@ local function start_review_queue(queue)
     panel_mode = "review",
     panel_initial_selection = queue.index or 1,
     panel_details = require("diffbandit.panel").review_details(queue),
+    return_to = opts.return_to,
   })
 end
 
@@ -624,6 +626,13 @@ end
 
 function M.git_compare(base, target, opts)
   opts = opts or {}
+  local preferred_path = opts.preferred_path
+  local return_to = opts.return_to
+  if preferred_path or return_to then
+    opts = vim.tbl_extend("force", {}, opts)
+    opts.preferred_path = nil
+    opts.return_to = nil
+  end
   local config = state.get_config()
   ensure_highlights(config)
   local root, root_err = git_mod.root(opts)
@@ -634,7 +643,42 @@ function M.git_compare(base, target, opts)
   if not queue then
     return nil, err
   end
-  return start_review_queue(queue)
+  queue.index = queue_index_for_path(queue, preferred_path) or queue.index
+  return start_review_queue(queue, { return_to = return_to })
+end
+
+function M.git_stash(ref, opts)
+  opts = opts or {}
+  local preferred_path = opts.preferred_path
+  local return_to = opts.return_to
+  if preferred_path or return_to then
+    opts = vim.tbl_extend("force", {}, opts)
+    opts.preferred_path = nil
+    opts.return_to = nil
+  end
+  local config = state.get_config()
+  ensure_highlights(config)
+  local root, root_err = git_mod.root(opts)
+  if not root then
+    return nil, root_err
+  end
+  local queue, err = git_mod.stash_queue(root, ref or "stash@{0}", opts, git_config_for(config))
+  if not queue then
+    return nil, err
+  end
+  queue.index = queue_index_for_path(queue, preferred_path) or queue.index
+  return start_review_queue(queue, { return_to = return_to })
+end
+
+local function refresh_repo_sessions(root)
+  for _, session in pairs(state.sessions or {}) do
+    if session and not session.disposed and session.file_queue
+        and session.file_queue.root == root
+        and (session.file_queue.opts or {}).read_only ~= true
+        and type(session.refresh_git_queue) == "function" then
+      pcall(session.refresh_git_queue, session)
+    end
+  end
 end
 
 function M.git_compare_branches(opts)
@@ -654,11 +698,80 @@ function M.git_compare_branches(opts)
   return true, nil
 end
 
+local function find_open_view(kind, root)
+  for view in pairs(state.views or {}) do
+    if view and not view.disposed and view.view_kind == kind and view.root == root
+        and type(view.is_open) == "function" and view:is_open() then
+      return view
+    end
+  end
+  return nil
+end
+
+local function find_open_changes_host(root)
+  for tab, session in pairs(state.sessions or {}) do
+    if session and not session.disposed and vim.api.nvim_tabpage_is_valid(tab)
+        and session.file_queue and session.file_queue.root == root
+        and (session.file_queue.opts or {}).read_only ~= true then
+      return session, tab
+    end
+  end
+  for tab, panel in pairs(state.panels or {}) do
+    if panel and not panel.disposed and vim.api.nvim_tabpage_is_valid(tab)
+        and panel.file_queue and panel.file_queue.root == root then
+      return panel, tab
+    end
+  end
+  return nil, nil
+end
+
+local function close_replaced_view(replace_view, kept)
+  if replace_view and replace_view ~= kept and not replace_view.disposed and type(replace_view.close) == "function" then
+    replace_view.close({ replacing = true })
+  end
+end
+
+local function open_or_focus_changes(action_opts)
+  action_opts = action_opts or {}
+  local replace_view = action_opts.replace_view
+  local root = action_opts.root
+  local host, tab = root and find_open_changes_host(root) or nil, nil
+  if host and tab then
+    pcall(vim.api.nvim_set_current_tabpage, tab)
+    if type(host.focus_commit_panel_for_current_file) == "function" then
+      host:focus_commit_panel_for_current_file()
+    elseif host.panel and host.panel.nav_win and vim.api.nvim_win_is_valid(host.panel.nav_win) then
+      pcall(vim.api.nvim_set_current_win, host.panel.nav_win)
+    end
+    close_replaced_view(replace_view, nil)
+    return host, nil
+  end
+  local clean_opts = vim.tbl_extend("force", {}, action_opts)
+  clean_opts.replace_view = nil
+  local panel, err = M.commit_panel(clean_opts)
+  if not panel and err then
+    nvim.notify_error(tostring(err))
+  else
+    close_replaced_view(replace_view, nil)
+  end
+  return panel, err
+end
+
 function M.git_log(opts)
   opts = opts or {}
+  local replace_view = opts.replace_view
   local config = state.get_config()
   ensure_highlights(config)
-  return git_workflows.open_log(config, opts, {
+  if opts.tab then
+    local root = git_mod.root(opts)
+    local existing = root and find_open_view("log", root) or nil
+    if existing and existing.owns_tab and type(existing.focus) == "function" then
+      existing:focus()
+      close_replaced_view(replace_view, existing)
+      return existing, nil
+    end
+  end
+  local browser, err = git_workflows.open_log(config, opts, {
     open_commit = function(rev, open_opts)
       open_opts = open_opts or {}
       local browser = open_opts.browser
@@ -819,7 +932,104 @@ function M.git_log(opts)
         require("diffbandit.util.log_view").undock(browser, tabpage)
       end
     end,
+    open_branches = function(action_opts)
+      local view, err = M.git_branches(action_opts)
+      if not view and err then
+        nvim.notify_error(tostring(err))
+      end
+    end,
+    open_stashes = function(action_opts)
+      local view, err = M.git_stashes(action_opts)
+      if not view and err then
+        nvim.notify_error(tostring(err))
+      end
+    end,
+    open_panel = open_or_focus_changes,
   })
+  if browser then
+    close_replaced_view(replace_view, browser)
+  end
+  return browser, err
+end
+
+function M.git_branches(opts)
+  opts = opts or {}
+  local replace_view = opts.replace_view
+  local config = state.get_config()
+  ensure_highlights(config)
+  local root = git_mod.root(opts)
+  local existing = root and find_open_view("branches", root) or nil
+  if existing and type(existing.focus) == "function" then
+    existing:focus()
+    close_replaced_view(replace_view, existing)
+    return existing, nil
+  end
+  local view, err = git_workflows.open_branches(config, opts, {
+    open_compare = function(base, target, open_opts)
+      local session, err = M.git_compare(base, target, open_opts)
+      if not session and err then
+        nvim.notify_error(tostring(err))
+      end
+    end,
+    open_log = function(action_opts)
+      local browser, err = M.git_log(action_opts)
+      if not browser and err then
+        nvim.notify_error(tostring(err))
+      end
+    end,
+    open_stashes = function(action_opts)
+      local view, err = M.git_stashes(action_opts)
+      if not view and err then
+        nvim.notify_error(tostring(err))
+      end
+    end,
+    open_panel = open_or_focus_changes,
+    on_repo_changed = refresh_repo_sessions,
+  })
+  if view then
+    close_replaced_view(replace_view, view)
+  end
+  return view, err
+end
+
+function M.git_stashes(opts)
+  opts = opts or {}
+  local replace_view = opts.replace_view
+  local config = state.get_config()
+  ensure_highlights(config)
+  local root = git_mod.root(opts)
+  local existing = root and find_open_view("stashes", root) or nil
+  if existing and type(existing.focus) == "function" then
+    existing:focus()
+    close_replaced_view(replace_view, existing)
+    return existing, nil
+  end
+  local view, err = git_workflows.open_stashes(config, opts, {
+    open_stash = function(stash, open_opts)
+      local session, err = M.git_stash(stash, open_opts)
+      if not session and err then
+        nvim.notify_error(tostring(err))
+      end
+    end,
+    open_log = function(action_opts)
+      local browser, err = M.git_log(action_opts)
+      if not browser and err then
+        nvim.notify_error(tostring(err))
+      end
+    end,
+    open_branches = function(action_opts)
+      local view, err = M.git_branches(action_opts)
+      if not view and err then
+        nvim.notify_error(tostring(err))
+      end
+    end,
+    open_panel = open_or_focus_changes,
+    on_repo_changed = refresh_repo_sessions,
+  })
+  if view then
+    close_replaced_view(replace_view, view)
+  end
+  return view, err
 end
 
 function M.git_checkout(branch, opts)
@@ -856,6 +1066,18 @@ function M.git_menu(opts)
     changes = function(action_opts)
       local panel, err = M.commit_panel(action_opts)
       if not panel and err then
+        nvim.notify_error(tostring(err))
+      end
+    end,
+    branches = function(action_opts)
+      local view, err = M.git_branches(action_opts)
+      if not view and err then
+        nvim.notify_error(tostring(err))
+      end
+    end,
+    stashes = function(action_opts)
+      local view, err = M.git_stashes(action_opts)
+      if not view and err then
         nvim.notify_error(tostring(err))
       end
     end,

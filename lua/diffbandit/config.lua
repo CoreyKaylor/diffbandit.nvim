@@ -197,6 +197,10 @@ local defaults = {
       keys = {
         toggle_details = "p",
         refresh = "R",
+        toggle_all = "a",
+        filter = "/",
+        open_branches = "B",
+        open_stashes = "S",
         -- In a review's dock: back to the diff, or to the commit panel.
         focus_diff = "<Tab>",
         focus_panel = "C",
@@ -237,6 +241,10 @@ local defaults = {
         -- other pane.
         scroll_diff_down = "J",
         scroll_diff_up = "K",
+        open_log = "L",
+        open_branches = "B",
+        open_stashes = "S",
+        stash_push = "Z",
       },
     },
   },

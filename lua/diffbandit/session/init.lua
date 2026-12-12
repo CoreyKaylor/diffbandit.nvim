@@ -2576,6 +2576,8 @@ function Session:ensure_panel_buffers()
   end
   local nav_buf = vim.api.nvim_create_buf(false, true)
   local commit_buf = vim.api.nvim_create_buf(false, true)
+  local nav_prefix = self.panel_mode == "review" and "diffbandit-review-" or "diffbandit-changes-"
+  pcall(vim.api.nvim_buf_set_name, nav_buf, nav_prefix .. tostring(self.id))
   pcall(vim.api.nvim_buf_set_name, commit_buf, "diffbandit-commit-" .. tostring(self.id))
   set_buffer_options(nav_buf, {
     buftype = "nofile",

@@ -27,7 +27,7 @@ if vim.fn.isdirectory(root .. "/deps/mini.test") ~= 1 or vim.fn.isdirectory(root
 end
 
 -- The unit specs run as two shards: the git-heavy specs and everything else.
-local UNIT_GIT_SPECS = "20,25"
+local UNIT_GIT_SPECS = "20,25,65"
 local unit_cmd = { nvim, "--headless", "-u", root .. "/tests/run.lua" }
 local jobs
 if vim.env.DIFFBANDIT_SPECS and vim.env.DIFFBANDIT_SPECS ~= "" then

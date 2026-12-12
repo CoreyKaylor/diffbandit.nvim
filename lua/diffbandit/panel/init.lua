@@ -897,6 +897,16 @@ function M.review_details(queue)
       base = review.base,
       target = review.target,
     }
+  elseif review.kind == "stash" then
+    local st = review.stash or {}
+    return {
+      title = review.title or (st.reference or "Stash"),
+      subtitle = review.subtitle or "Stash changes",
+      base = review.base,
+      target = review.target,
+      author = st.author,
+      date = st.date,
+    }
   elseif review.kind == "custom" then
     return {
       title = review.title or "Diff review",
@@ -1575,6 +1585,38 @@ function M.setup_keymaps(session)
       require("diffbandit").git_log_step(session, delta)
     end
   end
+  local has_vcs_root = session.file_queue ~= nil
+    and session.file_queue.kind == "git"
+    and session.file_queue.root ~= nil
+  local vcs_root = has_vcs_root and session.file_queue.root or nil
+  local function open_workspace(method, extra)
+    return function()
+      local db = require("diffbandit")
+      local res, err = db[method](vim.tbl_extend("force", { root = vcs_root }, extra or {}))
+      if not res and err then
+        nvim.notify_error(tostring(err))
+      end
+    end
+  end
+  local function quick_stash()
+    if not vcs_root then
+      return
+    end
+    vim.ui.input({ prompt = "Stash message (optional, includes untracked): " }, function(input)
+      if input == nil then
+        return
+      end
+      local ok, msg = git.stash_push(vcs_root, { message = input, include_untracked = true })
+      if not ok then
+        nvim.notify_error(tostring(msg))
+        return
+      end
+      nvim.notify_info(tostring(msg))
+      if type(session.refresh_git_queue) == "function" then
+        session:refresh_git_queue()
+      end
+    end)
+  end
 
   local hunk_keys = config_mod.section((session or {}).config, "navigation", "hunk_keys")
   local function navigate_change(direction)
@@ -1678,6 +1720,15 @@ function M.setup_keymaps(session)
     { buf = "nav", lhs = keys.toggle_amend, fn = toggle_amend, when = amend_in_list and not review,
       section = "Commit", desc = "Toggle amend mode" },
     { buf = "nav", lhs = keys.refresh, fn = function() session:refresh_git_queue() end, section = "Panel", desc = "Refresh the file list" },
+    { buf = "nav", lhs = keys.open_log, fn = open_workspace("git_log", { all = true, tab = true }),
+      when = has_vcs_root and not (has_log and session.file_queue.log_walk.browser ~= nil),
+      section = "Workspaces", desc = "Open Commit Log workspace" },
+    { buf = "nav", lhs = keys.open_branches, fn = open_workspace("git_branches"),
+      when = has_vcs_root, section = "Workspaces", desc = "Open Branches workspace" },
+    { buf = "nav", lhs = keys.open_stashes, fn = open_workspace("git_stashes"),
+      when = has_vcs_root, section = "Workspaces", desc = "Open Stashes workspace" },
+    { buf = "nav", lhs = keys.stash_push, fn = quick_stash,
+      when = has_vcs_root and not review, section = "Staging and actions", desc = "Stash working-tree changes (with untracked)" },
 
     { buf = "commit", lhs = help_key, fn = show_help, section = "General", desc = "Show this key help" },
     { buf = "commit", lhs = keys.close, fn = close, when = review, section = "General", desc = "Close this view" },

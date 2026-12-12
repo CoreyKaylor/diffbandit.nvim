@@ -253,6 +253,22 @@ end, {
   desc = "Open the DiffBandit Git log browser",
 })
 
+vim.api.nvim_create_user_command("DiffBanditGitBranches", function(opts)
+  local git_opts = parse_git_args(opts.fargs, {})
+  report(diffbandit.git_branches(git_opts))
+end, {
+  nargs = "*",
+  desc = "Open the DiffBandit Git branches & divergence workspace",
+})
+
+vim.api.nvim_create_user_command("DiffBanditGitStashes", function(opts)
+  local git_opts = parse_git_args(opts.fargs, {})
+  report(diffbandit.git_stashes(git_opts))
+end, {
+  nargs = "*",
+  desc = "Open the DiffBandit Git stashes workspace",
+})
+
 vim.api.nvim_create_user_command("DiffBanditGitCommit", function(opts)
   report(diffbandit.git_commit(opts.fargs[1]))
 end, {

@@ -349,9 +349,11 @@ function M.new(readers)
         return read_blob(root, ":" .. path)
       end, { git_side = side, git_target = "index", git_ref = ref_label(opts, "index", "index"), git_relpath = path, git_entry_kind = entry.kind })
     elseif mode == "rev" then
-      return git_source(queue, path, string.format("%s (%s)", label_path, opts.target), function()
-        return read_blob(root, opts.target .. ":" .. path)
-      end, { git_side = side, git_target = "rev", git_ref = opts.target, git_relpath = path, git_entry_kind = entry.kind })
+      local target_rev = entry.stash_untracked_rev or opts.target
+      local target_label = entry.stash_untracked_rev and (tostring(opts.target) .. " untracked") or opts.target
+      return git_source(queue, path, string.format("%s (%s)", label_path, target_label), function()
+        return read_blob(root, target_rev .. ":" .. path)
+      end, { git_side = side, git_target = "rev", git_ref = target_label, git_relpath = path, git_entry_kind = entry.kind })
     end
 
     local worktree_path = abs_path(root, path)

@@ -16,109 +16,18 @@ local ui = require("diffbandit.util.ui")
 local keyhelp = require("diffbandit.util.keyhelp")
 local config_mod = require("diffbandit.config")
 local state = require("diffbandit.state")
-local native = require("diffbandit.native")
+local graph_overlay = require("diffbandit.util.graph_overlay")
 
 local M = {}
 
 local WINHL = "Normal:DiffBanditStatus,NormalNC:DiffBanditStatus,CursorLine:DiffBanditCursorLine"
 local DETAILS_DEBOUNCE_MS = 40
 
-local GRAPH_LANE_HEX = {
-  0x89b4fa, -- sky blue
-  0xa6e3a1, -- mint green
-  0xcba6f7, -- lavender
-  0xfab387, -- peach
-  0x94e2d5, -- teal
-  0xf38ba8, -- rose
-  0xf9e2af, -- gold
-  0x89dceb, -- cyan
-}
-local GRAPH_LANE_RGB = {
-  { 0x89, 0xb4, 0xfa },
-  { 0xa6, 0xe3, 0xa1 },
-  { 0xcb, 0xa6, 0xf7 },
-  { 0xfa, 0xb3, 0x87 },
-  { 0x94, 0xe2, 0xd5 },
-  { 0xf3, 0x8b, 0xa8 },
-  { 0xf9, 0xe2, 0xaf },
-  { 0x89, 0xdc, 0xeb },
-}
-local GRAPH_HEAD_RGB = { 0xf9, 0xe2, 0xaf }
-local graph_hls_installed = false
-
-local function ensure_graph_highlights()
-  if graph_hls_installed then
-    return
-  end
-  for i = 0, 7 do
-    vim.api.nvim_set_hl(0, "DiffBanditGraphLane" .. i, { fg = GRAPH_LANE_HEX[i + 1], default = true })
-  end
-  vim.api.nvim_set_hl(0, "DiffBanditGraphHead", { fg = 0xf9e2af, bold = true, default = true })
-  graph_hls_installed = true
-end
-
-local function hl_rgb(name, field, fallback)
-  local ok, hl = pcall(vim.api.nvim_get_hl, 0, { name = name, link = false })
-  local v = ok and hl and hl[field] or nil
-  if type(v) == "number" then
-    return { math.floor(v / 65536) % 256, math.floor(v / 256) % 256, v % 256 }
-  end
-  return fallback
-end
-
-local function graph_cols_for(browser)
-  local gc = browser.graph_cells
-  if not gc then
-    return 0
-  end
-  return math.max(4, math.min(16, math.max(1, gc.max_lanes or 1) * 2))
-end
-
 local function ensure_graph_cells(browser)
-  local api = native.get()
-  if not (api and api.render_graph_cells) or #(browser.commits or {}) == 0 then
-    browser.graph_cells = nil
-    return nil
+  if browser.graph_cells == nil and #(browser.commits or {}) > 0 then
+    browser.graph_cells = graph_overlay.render_cells(browser.commits, 0) or false
   end
-  if not browser.graph_cells then
-    browser.graph_cells = api.render_graph_cells(browser.commits, 0)
-  end
-  return browser.graph_cells
-end
-
-local function add_graph_prefix(line, grow)
-  if not grow or not grow.text then
-    return
-  end
-  ensure_graph_highlights()
-  local text = grow.text
-  local colors = grow.cell_colors or {}
-  local pos = 1
-  local len = #text
-  local ci = 1
-  while pos <= len do
-    local b = text:byte(pos)
-    local step = 1
-    if b >= 0xF0 then
-      step = 4
-    elseif b >= 0xE0 then
-      step = 3
-    elseif b >= 0xC0 then
-      step = 2
-    end
-    local ch = text:sub(pos, pos + step - 1)
-    local cid = colors[ci]
-    local hl = nil
-    if cid == 254 then
-      hl = "DiffBanditGraphHead"
-    elseif cid and cid < 8 then
-      hl = "DiffBanditGraphLane" .. cid
-    end
-    line.add(ch, hl)
-    pos = pos + step
-    ci = ci + 1
-  end
-  line.add(" ")
+  return browser.graph_cells or nil
 end
 
 local function log_config(config)
@@ -126,26 +35,7 @@ local function log_config(config)
 end
 
 -- Compact age of a unix timestamp: "now", "47m", "3h", "4d", "2w", "5mo", "2y".
-function M.age(time, now)
-  if not time then
-    return ""
-  end
-  local seconds = math.max(0, (now or os.time()) - time)
-  if seconds < 60 then
-    return "now"
-  elseif seconds < 3600 then
-    return math.floor(seconds / 60) .. "m"
-  elseif seconds < 86400 then
-    return math.floor(seconds / 3600) .. "h"
-  elseif seconds < 14 * 86400 then
-    return math.floor(seconds / 86400) .. "d"
-  elseif seconds < 60 * 86400 then
-    return math.floor(seconds / (7 * 86400)) .. "w"
-  elseif seconds < 365 * 86400 then
-    return math.floor(seconds / (30 * 86400)) .. "mo"
-  end
-  return math.floor(seconds / (365 * 86400)) .. "y"
-end
+M.age = graph_overlay.age
 
 local function ref_highlight(ref)
   if ref == "HEAD" or ref:match("^HEAD %-> ") then
@@ -160,32 +50,9 @@ local function display_ref(ref)
   return (ref:gsub("^HEAD %-> ", "HEAD → "))
 end
 
--- A line assembled from highlighted pieces; tracks byte columns as it goes.
-local function line_builder()
-  local self = { parts = {}, marks = {}, col = 0 }
-  function self.add(text, hl)
-    if text == nil or text == "" then
-      return
-    end
-    if hl then
-      self.marks[#self.marks + 1] = { self.col, self.col + #text, hl }
-    end
-    self.parts[#self.parts + 1] = text
-    self.col = self.col + #text
-  end
-  function self.text()
-    return table.concat(self.parts)
-  end
-  return self
-end
-
-local function pad_right(text, width)
-  return text .. string.rep(" ", math.max(0, width - vim.fn.strdisplaywidth(text)))
-end
-
-local function pad_left(text, width)
-  return string.rep(" ", math.max(0, width - vim.fn.strdisplaywidth(text))) .. text
-end
+local line_builder = graph_overlay.line_builder
+local pad_right = graph_overlay.pad_right
+local pad_left = graph_overlay.pad_left
 
 -- Column widths shared by every row, so the list reads as a table.
 local function measure(browser, width)
@@ -205,10 +72,10 @@ local function measure(browser, width)
   return widths
 end
 
-local function build_row(browser, commit, widths, width, graph_row)
+local function build_row(browser, commit, widths, width, graph_row, graph_cols)
   local line = line_builder()
   if graph_row then
-    add_graph_prefix(line, graph_row)
+    graph_overlay.add_prefix(line, graph_row, nil, nil, graph_cols)
   end
   line.add(pad_right(commit.short_hash or "", widths.hash), "DiffBanditLogHash")
   line.add("  ")
@@ -314,13 +181,7 @@ local function list_width(browser)
 end
 
 local function close_kitty_graph(browser)
-  local st = browser.kitty_graph_state
-  if not st then
-    return
-  end
-  browser.kitty_graph_state = nil
-  local kitty_canvas = require("diffbandit.kitty.canvas")
-  kitty_canvas.destroy_state(st)
+  graph_overlay.close(browser.kitty_graph)
 end
 
 local function paint_kitty_graph(browser)
@@ -328,14 +189,8 @@ local function paint_kitty_graph(browser)
     close_kitty_graph(browser)
     return
   end
-  local api = native.get()
   local gc = browser.graph_cells
-  if not (api and api.render_graph_rgba and gc and #(browser.commits or {}) > 0) then
-    close_kitty_graph(browser)
-    return
-  end
-  local detect = require("diffbandit.kitty.detect")
-  if detect.failed() or detect.resolve(browser.config) ~= "kitty" then
+  if not (gc and #(browser.commits or {}) > 0) then
     close_kitty_graph(browser)
     return
   end
@@ -345,182 +200,69 @@ local function paint_kitty_graph(browser)
     close_kitty_graph(browser)
     return
   end
-  if vim.api.nvim_win_get_tabpage(win) ~= vim.api.nvim_get_current_tabpage() then
-    close_kitty_graph(browser)
-    return
-  end
-
-  local cols = graph_cols_for(browser)
-  local win_h = vim.fn.winheight(win)
-  local win_w = vim.api.nvim_win_get_width(win)
-  if cols < 2 or win_h < 2 or win_w <= cols + 8 then
-    close_kitty_graph(browser)
-    return
-  end
-
   local topline = vim.fn.line("w0", win)
   local first_commit = math.max(1, topline - 1) -- buffer row 1 is header
   local row_offset = topline == 1 and 1 or 0
+  local win_h = vim.fn.winheight(win)
   local avail_rows = win_h - row_offset
   local vis_rows = math.min(#browser.commits - first_commit + 1, avail_rows)
-  local protocol = require("diffbandit.kitty.protocol")
-  vis_rows = math.min(vis_rows, protocol.MAX_INDEX + 1)
-  if vis_rows < 1 then
-    close_kitty_graph(browser)
-    return
-  end
-
   local cursor_line = vim.api.nvim_win_get_cursor(win)[1]
   local sel_commit = cursor_line - 1
   local sel_vis = nil
   if sel_commit >= first_commit and sel_commit < first_commit + vis_rows then
     sel_vis = sel_commit - first_commit
   end
+  graph_overlay.paint(browser.kitty_graph, {
+    config = browser.config,
+    win = win,
+    commits = browser.commits,
+    graph_cells = gc,
+    cols = graph_overlay.graph_cols(gc),
+    start_commit = first_commit,
+    vis_rows = vis_rows,
+    screen_row_offset = row_offset,
+    selected_vis = sel_vis,
+    commits_key = (browser.opts.all and "all:" or "head:") .. tostring(browser.filter or ""),
+  })
+end
 
-  local kitty_canvas = require("diffbandit.kitty.canvas")
-  local kitty_color = require("diffbandit.kitty.color")
-  local winbar = require("diffbandit.util.winbar")
-  local zlib = require("diffbandit.kitty.zlib")
-
-  local st = browser.kitty_graph_state
-  if not st then
-    st = kitty_canvas.new_state()
-    browser.kitty_graph_state = st
-  end
-
-  local cell = detect.cell_size(browser.config)
-  local cw, ch = math.max(1, cell.w or 10), math.max(1, cell.h or 20)
-  local space = kitty_color.image_colorspace(browser.config)
-  local bg_rgb = hl_rgb("DiffBanditStatus", "bg", hl_rgb("Normal", "bg", { 30, 30, 46 }))
-  local sel_rgb = hl_rgb("DiffBanditPanelCurrent", "bg", hl_rgb("CursorLine", "bg", bg_rgb))
-
-  local ok_bg, st_hl = pcall(vim.api.nvim_get_hl, 0, { name = "DiffBanditStatus", link = false })
-  local bg_num = ok_bg and st_hl and st_hl.bg or nil
-  local ok_hl, cur_hl = pcall(vim.api.nvim_get_hl, 0, { name = st.hl, link = false })
-  if not (ok_hl and cur_hl and cur_hl.fg == st.id and cur_hl.bg == bg_num) then
-    vim.api.nvim_set_hl(0, st.hl, { fg = protocol.id_to_hex(st.id), bg = bg_num })
-  end
-
-  local key = table.concat({
-    cols, vis_rows, cw, ch, first_commit, tostring(sel_vis), space,
-    table.concat(bg_rgb, ","), table.concat(sel_rgb, ","),
-  }, "|")
-
-  if key ~= st.last_key then
-    local bytes, w_px, h_px = api.render_graph_rgba(browser.commits, {
-      cols = cols,
-      rows = vis_rows,
-      cell_w = cw,
-      cell_h = ch,
-      start_row = first_commit - 1,
-      selected_row = sel_vis,
-      palette = {
-        bg = bg_rgb,
-        selected_bg = sel_rgb,
-        head_core = GRAPH_HEAD_RGB,
-        lane_colors = GRAPH_LANE_RGB,
-      },
-      display_p3 = space == "display-p3",
-    })
-    if w_px == 0 or h_px == 0 or #bytes == 0 then
-      close_kitty_graph(browser)
-      return
-    end
-    local kitty_cfg = (((browser.config or {}).ui or {}).kitty) or {}
-    local payload, compressed = bytes, false
-    if kitty_cfg.compress ~= false then
-      local z = zlib.compress(bytes, 1)
-      if z and #z < #bytes then
-        payload, compressed = z, true
+local function apply_filter(browser)
+  local query = vim.trim(browser.filter or "")
+  if query == "" then
+    browser.commits = browser.all_commits
+  else
+    local filtered = {}
+    for _, commit in ipairs(browser.all_commits or {}) do
+      local refs_str = table.concat(commit.refs or {}, " ")
+      if graph_overlay.fuzzy_matches(query, {
+        commit.short_hash,
+        commit.hash,
+        commit.author,
+        refs_str,
+        commit.subject,
+      }) then
+        filtered[#filtered + 1] = commit
       end
     end
-    local chunks = protocol.transmit({
-      id = st.id,
-      width = w_px,
-      height = h_px,
-      cols = cols,
-      rows = vis_rows,
-      medium = "d",
-      data = payload,
-      compressed = compressed,
-      quiet = 1,
-    })
-    local grid = cols .. "x" .. vis_rows
-    if st.placed_grid and st.placed_grid ~= grid then
-      table.insert(chunks, 1, protocol.delete(st.id))
-    end
-    st.placed_grid = grid
-    st.transmits = st.transmits + 1
-    st.last_key = key
-    detect.send(chunks)
-    detect.note_transmit()
+    browser.commits = filtered
   end
-
-  if not (st.float_buf and vim.api.nvim_buf_is_valid(st.float_buf)) then
-    local buf = vim.api.nvim_create_buf(false, true)
-    vim.bo[buf].bufhidden = "hide"
-    vim.bo[buf].buftype = "nofile"
-    vim.bo[buf].swapfile = false
-    vim.bo[buf].undolevels = -1
-    st.float_buf = buf
-    st.float_lines_key = nil
-  end
-  local lkey = cols .. "x" .. vis_rows
-  if st.float_lines_key ~= lkey then
-    local lines = {}
-    for r = 0, vis_rows - 1 do
-      lines[r + 1] = protocol.placeholder_run(r, 0, cols) or ""
-    end
-    vim.bo[st.float_buf].modifiable = true
-    vim.api.nvim_buf_set_lines(st.float_buf, 0, -1, false, lines)
-    vim.bo[st.float_buf].modifiable = false
-    st.float_lines_key = lkey
-  end
-
-  local pos = vim.api.nvim_win_get_position(win)
-  local cfg = {
-    relative = "editor",
-    row = pos[1] + winbar.rows(win) + row_offset,
-    col = pos[2],
-    width = cols,
-    height = vis_rows,
-    focusable = false,
-    zindex = 1,
-    border = "none",
-  }
-  local ckey = table.concat({ cfg.row, cfg.col, cfg.width, cfg.height }, ":")
-  if st.float_win and vim.api.nvim_win_is_valid(st.float_win) then
-    if st.float_cfg_key ~= ckey then
-      pcall(vim.api.nvim_win_set_config, st.float_win, cfg)
-      st.float_cfg_key = ckey
-    end
-  else
-    local open_cfg = vim.tbl_extend("force", cfg, { style = "minimal", noautocmd = true, mouse = false })
-    local ok, fwin = pcall(vim.api.nvim_open_win, st.float_buf, false, open_cfg)
-    if not ok then
-      open_cfg.mouse = nil
-      ok, fwin = pcall(vim.api.nvim_open_win, st.float_buf, false, open_cfg)
-    end
-    if ok and fwin then
-      vim.wo[fwin].winhighlight = table.concat({
-        "Normal:" .. st.hl, "NormalNC:" .. st.hl, "NormalFloat:" .. st.hl, "EndOfBuffer:" .. st.hl,
-      }, ",")
-      vim.wo[fwin].wrap = false
-      vim.wo[fwin].cursorline = false
-      vim.wo[fwin].winblend = 0
-      vim.wo[fwin].fillchars = "eob: "
-      st.float_win = fwin
-      st.float_cfg_key = ckey
-    end
-  end
+  browser.graph_cells = nil
 end
 
 local function render_log(browser)
   local width = list_width(browser)
   browser.rendered_width = width
   local graph_cells = ensure_graph_cells(browser)
+  local gcols = graph_overlay.graph_cols(graph_cells)
   local widths = measure(browser, width)
-  local header = string.format("Git Log (%d)", #browser.commits)
+  local scope_tag = browser.opts.all and "all" or "HEAD"
+  local count_label = (browser.filter and browser.filter ~= "")
+    and string.format("%d/%d", #browser.commits, #(browser.all_commits or {}))
+    or tostring(#browser.commits)
+  local header = string.format("Git Log (%s · %s)", count_label, scope_tag)
+  if browser.filter and browser.filter ~= "" then
+    header = header .. string.format("  /%s", browser.filter)
+  end
   if browser.stats_loading then
     header = header .. " · counting changes…"
   end
@@ -528,14 +270,16 @@ local function render_log(browser)
   local marks = { { 0, 0, #header, "DiffBanditStatusAccent" } }
   for index, commit in ipairs(browser.commits) do
     local grow = graph_cells and graph_cells.rows and graph_cells.rows[index] or nil
-    local line = build_row(browser, commit, widths, width, grow)
+    local line = build_row(browser, commit, widths, width, grow, gcols)
     lines[#lines + 1] = line.text()
     for _, mark in ipairs(line.marks) do
       marks[#marks + 1] = { index, mark[1], mark[2], mark[3] }
     end
   end
   if #browser.commits == 0 then
-    lines[#lines + 1] = "No commits"
+    lines[#lines + 1] = (browser.filter and browser.filter ~= "")
+      and ("No commits matching \"" .. browser.filter .. "\" (press <Esc> or / to clear)")
+      or "No commits"
   end
   nvim.set_buffer_options(browser.buf, { modifiable = true })
   vim.api.nvim_buf_set_lines(browser.buf, 0, -1, false, lines)
@@ -972,15 +716,21 @@ function M.open(config, opts, callbacks)
 
   local log_opts = log_config(config)
   local keys = log_opts.keys or {}
+  local prev_tab = opts.return_tabpage or vim.api.nvim_get_current_tabpage()
   local browser = {
+    view_kind = "log",
     root = root,
-    opts = opts,
+    opts = vim.tbl_extend("force", {}, opts),
     config = config,
+    all_commits = commits,
     commits = commits,
+    filter = "",
     stats = {},
     details_cache = {},
     callbacks = callbacks,
     docks = {},
+    kitty_graph = {},
+    return_tabpage = prev_tab,
     ns = vim.api.nvim_create_namespace("DiffBanditGitLog"),
   }
   -- Kept while hidden: a review's dock can be toggled off and back on after
@@ -990,6 +740,12 @@ function M.open(config, opts, callbacks)
     -- The launcher's log takes the whole (empty) startup window.
     browser.win = vim.api.nvim_get_current_win()
     vim.api.nvim_win_set_buf(browser.win, browser.buf)
+  elseif opts.tab then
+    nvim.open_tab()
+    browser.win = vim.api.nvim_get_current_win()
+    vim.api.nvim_win_set_buf(browser.win, browser.buf)
+    browser.owns_tab = true
+    browser._tabpage = vim.api.nvim_win_get_tabpage(browser.win)
   else
     browser.win = vim.api.nvim_open_win(browser.buf, true, {
       split = "below",
@@ -1091,6 +847,17 @@ function M.open(config, opts, callbacks)
       end)
     end,
   })
+  vim.api.nvim_create_autocmd("ColorScheme", {
+    group = group,
+    callback = function()
+      graph_overlay.reset_highlights()
+      vim.schedule(function()
+        if not browser.disposed then
+          render_log(browser)
+        end
+      end)
+    end,
+  })
   vim.api.nvim_create_autocmd("WinResized", {
     group = group,
     callback = function()
@@ -1112,10 +879,22 @@ function M.open(config, opts, callbacks)
   local help_key = config_mod.section(config, "navigation").help_key
 
   -- Close the home pane (where the log was opened), leaving any docks.
-  function browser.close_home()
+  function browser.close_home(close_opts)
+    close_opts = close_opts or {}
     close_kitty_graph(browser)
     close_details(browser)
-    if browser.win and vim.api.nvim_win_is_valid(browser.win) then
+    local return_tab = (not close_opts.replacing) and browser.return_tabpage or nil
+    if browser.owns_tab and browser._tabpage and vim.api.nvim_tabpage_is_valid(browser._tabpage)
+        and #vim.api.nvim_list_tabpages() > 1 then
+      local cur_tab = vim.api.nvim_get_current_tabpage()
+      pcall(vim.api.nvim_set_current_tabpage, browser._tabpage)
+      pcall(vim.cmd, "tabclose")
+      if close_opts.replacing and cur_tab ~= browser._tabpage and vim.api.nvim_tabpage_is_valid(cur_tab) then
+        pcall(vim.api.nvim_set_current_tabpage, cur_tab)
+      elseif return_tab and return_tab ~= browser._tabpage and vim.api.nvim_tabpage_is_valid(return_tab) then
+        pcall(vim.api.nvim_set_current_tabpage, return_tab)
+      end
+    elseif browser.win and vim.api.nvim_win_is_valid(browser.win) then
       if not pcall(vim.api.nvim_win_close, browser.win, true) then
         -- The last window of the last tab cannot close; leave an empty one.
         pcall(vim.api.nvim_win_set_buf, browser.win, vim.api.nvim_create_buf(true, true))
@@ -1123,6 +902,22 @@ function M.open(config, opts, callbacks)
     end
     browser.win = nil
     vim.schedule(dispose_if_unused)
+  end
+
+  browser.close = browser.close_home
+
+  function browser.focus(self)
+    if self.disposed or not self:is_open() then
+      return false
+    end
+    if self._tabpage and vim.api.nvim_tabpage_is_valid(self._tabpage) then
+      pcall(vim.api.nvim_set_current_tabpage, self._tabpage)
+    end
+    if self.win and vim.api.nvim_win_is_valid(self.win) then
+      pcall(vim.api.nvim_set_current_win, self.win)
+    end
+    paint_kitty_graph(self)
+    return true
   end
 
   local function close_log()
@@ -1183,17 +978,47 @@ function M.open(config, opts, callbacks)
   end
 
   local function refresh()
-    local next_commits, refresh_err = git.log(root, opts)
+    local next_commits, refresh_err = git.log(root, browser.opts)
     if not next_commits then
       nvim.notify_error(tostring(refresh_err))
       return
     end
-    browser.commits = next_commits
+    browser.all_commits = next_commits
+    apply_filter(browser)
     browser.details_cache = {}
     browser.details_hash = nil
     load_stats(browser)
     render_log(browser)
+    for _, win in ipairs(M.list_windows(browser)) do
+      local target_row = #browser.commits > 0 and math.min(vim.api.nvim_win_get_cursor(win)[1], #browser.commits + 1) or 1
+      pcall(vim.api.nvim_win_set_cursor, win, { math.max(#browser.commits > 0 and 2 or 1, target_row), 0 })
+    end
     show_details(browser)
+  end
+
+  function browser.set_filter(query)
+    browser.filter = vim.trim(query or "")
+    apply_filter(browser)
+    browser.details_hash = nil
+    render_log(browser)
+    for _, win in ipairs(M.list_windows(browser)) do
+      pcall(vim.api.nvim_win_set_cursor, win, { #browser.commits > 0 and 2 or 1, 0 })
+    end
+    show_details(browser)
+  end
+
+  function browser.toggle_all()
+    browser.opts.all = not browser.opts.all
+    refresh()
+  end
+
+  local function prompt_filter()
+    vim.ui.input({ prompt = "Filter commits: ", default = browser.filter or "" }, function(input)
+      if input == nil then
+        return
+      end
+      browser.set_filter(input)
+    end)
   end
 
   -- Keys shared by the list and the detail pane.
@@ -1211,6 +1036,37 @@ function M.open(config, opts, callbacks)
     end
     if keys.refresh then
       vim.keymap.set("n", keys.refresh, refresh, map_opts(buf, "Log", "Refresh the log"))
+    end
+    if keys.toggle_all ~= false then
+      vim.keymap.set("n", keys.toggle_all or "a", browser.toggle_all,
+        map_opts(buf, "Log", "Toggle all branches (--all vs HEAD)"))
+    end
+    if keys.filter ~= false then
+      vim.keymap.set("n", keys.filter or "/", prompt_filter,
+        map_opts(buf, "Log", "Filter commits by hash, author, ref, or message"))
+    end
+    vim.keymap.set("n", "<Esc>", function()
+      if browser.filter and browser.filter ~= "" then
+        browser.set_filter("")
+      end
+    end, map_opts(buf, "Log", "Clear active commit filter"))
+    if callbacks.open_branches then
+      vim.keymap.set("n", keys.open_branches or "B", function()
+        callbacks.open_branches({
+          root = root,
+          replace_view = browser.owns_tab and browser or nil,
+          return_tabpage = browser.owns_tab and browser.return_tabpage or nil,
+        })
+      end, map_opts(buf, "Workspaces", "Open Branches workspace"))
+    end
+    if callbacks.open_stashes then
+      vim.keymap.set("n", keys.open_stashes or "S", function()
+        callbacks.open_stashes({
+          root = root,
+          replace_view = browser.owns_tab and browser or nil,
+          return_tabpage = browser.owns_tab and browser.return_tabpage or nil,
+        })
+      end, map_opts(buf, "Workspaces", "Open Stashes workspace"))
     end
     -- Leaving a review's dock; the home log has no review beside it.
     local function leave_dock(target)
@@ -1234,8 +1090,14 @@ function M.open(config, opts, callbacks)
         map_opts(buf, "Dock", "Back to the diff (in a review's dock)"))
     end
     if keys.focus_panel then
-      vim.keymap.set("n", keys.focus_panel, leave_dock("panel"),
-        map_opts(buf, "Dock", "Focus the commit panel (in a review's dock)"))
+      vim.keymap.set("n", keys.focus_panel, function()
+        local pane = active_pane(browser)
+        if pane and pane ~= browser and callbacks.focus_review then
+          callbacks.focus_review(pane.tabpage, "panel")
+        elseif browser.owns_tab and callbacks.open_panel then
+          callbacks.open_panel({ root = root, replace_view = browser })
+        end
+      end, map_opts(buf, "Dock", "Focus the commit panel (or return to Changes panel)"))
     end
   end
 

@@ -10,6 +10,8 @@ local M = {}
 -- it (see take_stage_snapshot).
 local READ_ONLY = {
   ["rev-parse"] = true,
+  ["rev-list"] = true,
+  ["symbolic-ref"] = true,
   diff = true,
   ["ls-files"] = true,
   ["ls-tree"] = true,
@@ -19,6 +21,7 @@ local READ_ONLY = {
   ["merge-base"] = true,
   ["name-rev"] = true,
   ["cat-file"] = true,
+  status = true,
 }
 local generation = 0
 
@@ -899,10 +902,35 @@ function M.root(opts)
   return M.find_root(start)
 end
 
+local function parse_upstream_track(raw)
+  local trimmed = vim.trim(raw or ""):gsub("^%[", ""):gsub("%]$", "")
+  if trimmed == "" then
+    return "", 0, 0
+  end
+  if trimmed == "gone" then
+    return "gone", 0, 0
+  end
+  local parts = {}
+  local ahead, behind = 0, 0
+  for _, piece in ipairs(vim.split(trimmed, ",", { plain = true, trimempty = true })) do
+    local p = vim.trim(piece)
+    local a = p:match("^ahead%s+(%d+)$")
+    local b = p:match("^behind%s+(%d+)$")
+    if a then
+      ahead = tonumber(a) or 0
+      parts[#parts + 1] = "↑" .. a
+    elseif b then
+      behind = tonumber(b) or 0
+      parts[#parts + 1] = "↓" .. b
+    end
+  end
+  return table.concat(parts, " "), ahead, behind
+end
+
 function M.list_branches(root)
   local output, err = git_output(root, {
     "for-each-ref",
-    "--format=%(HEAD)%09%(refname)%09%(refname:short)%09%(objectname:short)%09%(upstream:short)",
+    "--format=%(HEAD)%09%(refname)%09%(refname:short)%09%(objectname:short)%09%(committerdate:unix)%09%(authorname)%09%(upstream:short)%09%(upstream:track)%09%(contents:subject)",
     "refs/heads",
     "refs/remotes",
   })
@@ -912,13 +940,26 @@ function M.list_branches(root)
 
   local branches = {}
   for _, line in ipairs(text.split_lines(output)) do
-    local current, refname, name, oid, upstream = line:match("^([%* ])\t([^\t]*)\t([^\t]*)\t([^\t]*)\t?(.*)$")
+    local fields = split_char(line, "\t")
+    local current = fields[1]
+    local refname = fields[2]
+    local name = fields[3]
+    local oid = fields[4]
     if name and name ~= "" and not name:match("/HEAD$") then
+      local upstream = fields[7] and vim.trim(fields[7]) or ""
+      local track, ahead_up, behind_up = parse_upstream_track(fields[8])
       branches[#branches + 1] = {
         refname = refname,
         name = name,
         oid = oid ~= "" and oid or nil,
+        short_hash = oid ~= "" and oid or nil,
+        time = tonumber(fields[5]),
+        author = fields[6] and vim.trim(fields[6]) or "",
         upstream = upstream ~= "" and upstream or nil,
+        track = track,
+        ahead_upstream = ahead_up,
+        behind_upstream = behind_up,
+        subject = fields[9] or "",
         current = current == "*",
         remote = refname and refname:match("^refs/remotes/") ~= nil,
       }
@@ -927,6 +968,9 @@ function M.list_branches(root)
   table.sort(branches, function(a, b)
     if a.current ~= b.current then
       return a.current == true
+    end
+    if a.remote ~= b.remote then
+      return a.remote ~= true
     end
     return (a.name or "") < (b.name or "")
   end)
@@ -978,7 +1022,11 @@ end
 -- both walk the same commits.
 local function append_log_selection(args, opts)
   if opts.all then
+    args[#args + 1] = "--exclude=refs/stash"
     args[#args + 1] = "--all"
+  end
+  if opts.topo_order ~= false then
+    args[#args + 1] = "--topo-order"
   end
   if opts.max_count then
     args[#args + 1] = "--max-count=" .. tostring(opts.max_count)
@@ -1314,10 +1362,505 @@ function M.checkout_branch(root, branch, opts)
   local args = { "switch" }
   if opts.create == true then
     args[#args + 1] = "-c"
+  elseif opts.remote == true then
+    args[#args + 1] = "--track"
   end
   args[#args + 1] = branch
   local _, err = git_output(root, args)
+  if err and opts.remote == true then
+    -- Local tracking branch may already exist; switch to the stripped local name.
+    local short_name = branch:match("^[^/]+/(.+)$")
+    if short_name and M.is_revision(root, "refs/heads/" .. short_name) then
+      local _, fallback_err = git_output(root, { "switch", short_name })
+      return fallback_err == nil, fallback_err
+    end
+  end
   return err == nil, err
+end
+
+function M.create_branch(root, name, start_point)
+  name = vim.trim(name or "")
+  if name == "" then
+    return false, "branch name is required"
+  end
+  if has_in_progress_operation(root) then
+    return false, "cannot create branch while a Git operation is in progress"
+  end
+  local args = { "switch", "-c", name }
+  if start_point and start_point ~= "" then
+    args[#args + 1] = start_point
+  end
+  local _, err = git_output(root, args)
+  return err == nil, err
+end
+
+function M.delete_branch(root, name, opts)
+  opts = opts or {}
+  name = vim.trim(name or "")
+  if name == "" then
+    return false, "branch name is required"
+  end
+  local current = M.current_branch and M.current_branch(root) or nil
+  if current == name then
+    return false, "cannot delete the currently checked-out branch " .. name
+  end
+  local flag = opts.force and "-D" or "-d"
+  local _, err = git_output(root, { "branch", flag, name })
+  return err == nil, err
+end
+
+function M.merge_branch(root, name)
+  name = vim.trim(name or "")
+  if name == "" then
+    return false, "branch name is required"
+  end
+  local current = M.current_branch and M.current_branch(root) or nil
+  if current == name then
+    return false, "cannot merge " .. name .. " into itself"
+  end
+  local output, err = git_output(root, { "merge", name })
+  if err then
+    local combined = tostring(output or "") .. "\n" .. tostring(err or "")
+    if combined:find("CONFLICT", 1, true) then
+      return true, "merged " .. name .. " with conflicts — open files to resolve in 3-way merge", true
+    end
+    return false, err, false
+  end
+  local first_line = vim.trim(text.split_lines(output or "")[1] or "merged")
+  return true, "merged " .. name .. ": " .. first_line, false
+end
+
+function M.fetch_async(root, callback)
+  git_async(root, { "fetch", "--all", "--prune" }, function(ok, err, output)
+    callback(ok, ok and vim.trim(output or "") or err)
+  end)
+end
+
+function M.pull_async(root, callback)
+  git_async(root, { "pull", "--ff-only" }, function(ok, err, output)
+    callback(ok, ok and vim.trim(output or "") or err)
+  end)
+end
+
+function M.push_async(root, opts, callback)
+  if type(opts) == "function" then
+    callback = opts
+    opts = {}
+  end
+  opts = opts or {}
+  local args = { "push" }
+  if opts.set_upstream and opts.branch then
+    args[#args + 1] = "-u"
+    args[#args + 1] = opts.remote or "origin"
+    args[#args + 1] = opts.branch
+  end
+  git_async(root, args, function(ok, err, output)
+    callback(ok, ok and vim.trim(output or "") or err)
+  end)
+end
+
+local function resolve_trunk_branch(root)
+  local sym = git_output(root, { "symbolic-ref", "--short", "refs/remotes/origin/HEAD" })
+  sym = sym and vim.trim(sym) or ""
+  if sym ~= "" then
+    local short_local = sym:match("^origin/(.+)$")
+    if short_local and M.is_revision(root, short_local) then
+      return short_local
+    end
+    if M.is_revision(root, sym) then
+      return sym
+    end
+  end
+  for _, cand in ipairs({ "main", "master", "origin/main", "origin/master" }) do
+    if M.is_revision(root, cand) then
+      return cand
+    end
+  end
+  local cur = git_output(root, { "rev-parse", "--abbrev-ref", "HEAD" })
+  cur = cur and vim.trim(cur) or ""
+  return cur ~= "" and cur or "HEAD"
+end
+
+function M.branch_details(root, branch)
+  local name = type(branch) == "table" and branch.name or tostring(branch or "")
+  if name == "" then
+    return nil, "branch name is required"
+  end
+  local is_remote = type(branch) == "table" and branch.remote == true or false
+  local upstream = type(branch) == "table" and branch.upstream or nil
+  local default_ref = resolve_trunk_branch(root)
+  local base_ref = default_ref
+  if name == default_ref then
+    if upstream and M.is_revision(root, upstream) then
+      base_ref = upstream
+    end
+  elseif is_remote then
+    local stripped = name:match("^[^/]+/(.+)$")
+    if stripped and stripped ~= name and M.is_revision(root, stripped) then
+      base_ref = stripped
+    end
+  end
+
+  local mb = M.merge_base(root, base_ref, name)
+  local behind_base, ahead_base = 0, 0
+  if name ~= base_ref then
+    local lr = git_output(root, { "rev-list", "--left-right", "--count", base_ref .. "..." .. name })
+    if lr then
+      local b, a = lr:match("(%d+)%s+(%d+)")
+      behind_base = tonumber(b) or 0
+      ahead_base = tonumber(a) or 0
+    end
+  end
+
+  local mb_short, mb_time, mb_subject = nil, nil, ""
+  if mb then
+    local meta = git_output(root, { "show", "-s", "--format=%h%x1f%at%x1f%s", mb })
+    if meta then
+      local parts = split_char(vim.trim(meta), "\31")
+      mb_short = parts[1]
+      mb_time = tonumber(parts[2])
+      mb_subject = parts[3] or ""
+    end
+  end
+
+  local is_merged = name ~= base_ref and mb ~= nil and ahead_base == 0
+
+  -- Mini-DAG of branch + base_ref converging cleanly into their exact merge-base.
+  local log_args = { "log", "--topo-order", "-n14" }
+  vim.list_extend(log_args, log_format_args())
+  log_args[#log_args + 1] = name
+  if name ~= base_ref then
+    log_args[#log_args + 1] = base_ref
+    if mb and M.is_revision(root, mb .. "^1") then
+      log_args[#log_args + 1] = "--not"
+      log_args[#log_args + 1] = mb .. "^@"
+    end
+  end
+  local log_out = git_output(root, log_args)
+  local divergence_commits = log_out and parse_log(log_out) or {}
+
+  local changed_files = {}
+  if mb and name ~= base_ref and ahead_base > 0 then
+    local diff_out = git_output(root, { "diff", "--raw", "--numstat", "-z", "--no-ext-diff", "-M", mb, name })
+    if diff_out then
+      local counts = parse_numstat(split_nul(diff_out))
+      local files = parse_raw(diff_out)
+      for _, file in ipairs(files) do
+        local count = counts[file.path]
+        if count then
+          file.added, file.removed, file.binary = count.added, count.removed, count.binary
+        end
+      end
+      table.sort(files, function(a, b)
+        return (a.path or "") < (b.path or "")
+      end)
+      changed_files = files
+    end
+  end
+
+  return {
+    name = name,
+    current = type(branch) == "table" and branch.current == true or false,
+    remote = is_remote,
+    upstream = upstream,
+    ahead_upstream = type(branch) == "table" and branch.ahead_upstream or 0,
+    behind_upstream = type(branch) == "table" and branch.behind_upstream or 0,
+    base_ref = base_ref,
+    merge_base_hash = mb,
+    merge_base_short = mb_short,
+    merge_base_time = mb_time,
+    merge_base_subject = mb_subject,
+    ahead_base = ahead_base,
+    behind_base = behind_base,
+    is_merged = is_merged,
+    divergence_commits = divergence_commits,
+    changed_files = changed_files,
+  }, nil
+end
+
+function M.branch_details_async(root, branch, callback)
+  vim.schedule(function()
+    local details, err = M.branch_details(root, branch)
+    callback(details, err)
+  end)
+end
+
+local function parse_stash_branch_and_message(raw)
+  local trimmed = vim.trim(raw or "")
+  for _, prefix in ipairs({ "WIP on ", "On " }) do
+    if trimmed:sub(1, #prefix) == prefix then
+      local rest = trimmed:sub(#prefix + 1)
+      local br, msg = rest:match("^(.-):%s*(.*)$")
+      if br then
+        return vim.trim(br), vim.trim(msg or "")
+      end
+    end
+  end
+  return "", trimmed
+end
+
+function M.list_stashes(root)
+  local output, err = git_output(root, { "stash", "list", "--format=%gd%x09%H%x09%h%x09%at%x09%gs" })
+  if not output then
+    return nil, err
+  end
+  local stashes = {}
+  for _, line in ipairs(text.split_lines(output)) do
+    local fields = split_char(line, "\t")
+    if #fields >= 5 then
+      local branch, message = parse_stash_branch_and_message(fields[5])
+      stashes[#stashes + 1] = {
+        reference = fields[1],
+        hash = fields[2],
+        short_hash = fields[3],
+        time = tonumber(fields[4]),
+        branch = branch,
+        message = message,
+      }
+    end
+  end
+  return stashes, nil
+end
+
+function M.stash_details(root, stash)
+  local ref = type(stash) == "table" and stash.reference or tostring(stash or "")
+  if ref == "" then
+    return nil, "stash reference is required"
+  end
+  local meta, err = git_output(root, { "show", "-s", "--date=format:%Y-%m-%d %H:%M", "--format=%H%x1f%h%x1f%an%x1f%ad%x1f%gs", ref })
+  if not meta then
+    return nil, err
+  end
+  local parts = split_char(vim.trim(meta), "\31")
+  local branch, message = parse_stash_branch_and_message(parts[5] or (type(stash) == "table" and stash.message or ""))
+  if type(stash) == "table" then
+    if branch == "" and stash.branch then
+      branch = stash.branch
+    end
+    if stash.message and stash.message ~= "" then
+      message = stash.message
+    end
+  end
+
+  local parent_ref = ref .. "^1"
+  local parent_short, parent_subject = "", ""
+  local pmeta = git_output(root, { "show", "-s", "--format=%h%x1f%s", parent_ref })
+  if pmeta then
+    local pp = split_char(vim.trim(pmeta), "\31")
+    parent_short = pp[1] or ""
+    parent_subject = pp[2] or ""
+  end
+
+  local files = {}
+  local diff_out = git_output(root, { "diff", "--raw", "--numstat", "-z", "--no-ext-diff", "-M", parent_ref, ref })
+  if diff_out then
+    local counts = parse_numstat(split_nul(diff_out))
+    files = parse_raw(diff_out)
+    for _, file in ipairs(files) do
+      local count = counts[file.path]
+      if count then
+        file.added, file.removed, file.binary = count.added, count.removed, count.binary
+      end
+    end
+  end
+
+  -- Also include untracked files saved in `stash@{N}^3` when created with `-u`.
+  local untracked_ref = ref .. "^3"
+  if M.is_revision(root, untracked_ref) then
+    local u_out = git_output(root, { "ls-tree", "-r", "--name-only", untracked_ref })
+    if u_out then
+      for _, upath in ipairs(text.split_lines(u_out)) do
+        local norm = normalize_path(upath)
+        if norm then
+          local blob = read_blob(root, untracked_ref .. ":" .. norm)
+          local is_bin = blob and blob:find("\0", 1, true) ~= nil or false
+          local line_count = 0
+          if blob and not is_bin and blob ~= "" then
+            line_count = #text.split_lines(blob)
+          end
+          files[#files + 1] = {
+            path = norm,
+            status = "?",
+            untracked = true,
+            stash_untracked_rev = untracked_ref,
+            added = not is_bin and line_count or nil,
+            removed = not is_bin and 0 or nil,
+            binary = is_bin,
+          }
+        end
+      end
+    end
+  end
+
+  table.sort(files, function(a, b)
+    return (a.path or "") < (b.path or "")
+  end)
+
+  return {
+    reference = ref,
+    hash = parts[1] or (type(stash) == "table" and stash.hash or ""),
+    short_hash = parts[2] or (type(stash) == "table" and stash.short_hash or ""),
+    author = parts[3] or "",
+    date = parts[4] or "",
+    branch = branch,
+    message = message,
+    parent_short = parent_short,
+    parent_subject = parent_subject,
+    files = files,
+  }, nil
+end
+
+function M.stash_details_async(root, stash, callback)
+  vim.schedule(function()
+    local details, err = M.stash_details(root, stash)
+    callback(details, err)
+  end)
+end
+
+function M.stash_queue(root, stash, opts, config)
+  local ref = type(stash) == "table" and stash.reference or tostring(stash or "")
+  if ref == "" then
+    return nil, "stash reference is required"
+  end
+  opts = opts or {}
+  local details, err = M.stash_details(root, stash)
+  if not details then
+    return nil, err
+  end
+  if #(details.files or {}) == 0 then
+    return nil, "stash " .. ref .. " has no changed files"
+  end
+  local base = ref .. "^1"
+  local queue_opts = review_queue_opts(vim.tbl_extend("force", opts, {
+    root = root,
+    base = base,
+    target = ref,
+  }), {
+    kind = "stash",
+    title = ref .. " " .. (details.message or ""),
+    subtitle = (details.branch ~= "" and ("On " .. details.branch .. " · ") or "")
+      .. "base " .. (details.parent_short or base),
+    stash = details,
+    base = base,
+    target = ref,
+  })
+  local queue, qerr = M.queue(queue_opts, config)
+  if not queue and qerr == "no git changes" then
+    -- Stash contains ONLY untracked files (`stash@{N}^3`). Build a queue from them.
+    local entries = {}
+    for _, file in ipairs(details.files) do
+      entries[#entries + 1] = {
+        path = file.path,
+        status = "A",
+        untracked = true,
+        stash_untracked_rev = file.stash_untracked_rev,
+        actions_enabled = false,
+      }
+    end
+    queue = {
+      kind = "git",
+      vcs = "git",
+      root = root,
+      opts = queue_opts,
+      entries = entries,
+      index = 1,
+      source_cache = {},
+    }
+    function queue.load(index)
+      if queue.source_cache[index] then
+        return queue.source_cache[index], nil
+      end
+      local loaded, load_err = M.sources_for_entry(queue, index)
+      if loaded then
+        queue.source_cache[index] = loaded
+      end
+      return loaded, load_err
+    end
+    return queue, nil
+  end
+  if not queue then
+    return nil, qerr
+  end
+  -- Append any `-u` untracked files from `stash@{N}^3` not already in the tracked diff.
+  local existing = {}
+  for _, entry in ipairs(queue.entries) do
+    existing[entry.path] = true
+  end
+  for _, file in ipairs(details.files) do
+    if file.stash_untracked_rev and not existing[file.path] then
+      queue.entries[#queue.entries + 1] = {
+        path = file.path,
+        status = "A",
+        untracked = true,
+        stash_untracked_rev = file.stash_untracked_rev,
+        actions_enabled = false,
+      }
+    end
+  end
+  return queue, nil
+end
+
+function M.stash_push(root, opts)
+  opts = opts or {}
+  local args = { "stash", "push" }
+  if opts.include_untracked ~= false then
+    args[#args + 1] = "-u"
+  end
+  local message = vim.trim(opts.message or "")
+  if message ~= "" then
+    args[#args + 1] = "-m"
+    args[#args + 1] = message
+  end
+  local output, err = git_output(root, args)
+  if err then
+    return false, err
+  end
+  local line = vim.trim(text.split_lines(output or "")[1] or "Saved stash")
+  if line:find("No local changes to save", 1, true) then
+    return false, line
+  end
+  return true, line
+end
+
+function M.stash_apply(root, ref)
+  ref = vim.trim(ref or "")
+  if ref == "" then
+    return false, "stash reference is required"
+  end
+  local output, err = git_output(root, { "stash", "apply", ref })
+  if err then
+    local combined = tostring(output or "") .. "\n" .. tostring(err or "")
+    if combined:find("CONFLICT", 1, true) then
+      return true, "applied " .. ref .. " with conflicts", true
+    end
+    return false, err, false
+  end
+  return true, "applied " .. ref, false
+end
+
+function M.stash_pop(root, ref)
+  ref = vim.trim(ref or "")
+  if ref == "" then
+    return false, "stash reference is required"
+  end
+  local output, err = git_output(root, { "stash", "pop", ref })
+  if err then
+    local combined = tostring(output or "") .. "\n" .. tostring(err or "")
+    if combined:find("CONFLICT", 1, true) then
+      return true, "popped " .. ref .. " with conflicts (stash kept)", true
+    end
+    return false, err, false
+  end
+  return true, "popped " .. ref, false
+end
+
+function M.stash_drop(root, ref)
+  ref = vim.trim(ref or "")
+  if ref == "" then
+    return false, "stash reference is required"
+  end
+  local _, err = git_output(root, { "stash", "drop", ref })
+  return err == nil, err or ("dropped " .. ref)
 end
 
 -- HEAD and index blob specs for a file whose stage markers compare them

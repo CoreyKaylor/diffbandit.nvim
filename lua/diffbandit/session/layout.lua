@@ -137,6 +137,10 @@ local function create_buffers(session)
   local right_header_buf = session.status_enabled and vim.api.nvim_create_buf(false, true) or nil
   local panel_nav_buf = session.panel_enabled and vim.api.nvim_create_buf(false, true) or nil
   local panel_commit_buf = session.panel_enabled and vim.api.nvim_create_buf(false, true) or nil
+  if panel_nav_buf then
+    local nav_prefix = session.panel_mode == "review" and "diffbandit-review-" or "diffbandit-changes-"
+    pcall(vim.api.nvim_buf_set_name, panel_nav_buf, nav_prefix .. tostring(session.id))
+  end
   if panel_commit_buf then
     pcall(vim.api.nvim_buf_set_name, panel_commit_buf, "diffbandit-commit-" .. tostring(session.id))
   end

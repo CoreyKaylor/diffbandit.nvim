@@ -1,11 +1,21 @@
 local git = require("diffbandit.vcs")
 local nvim = require("diffbandit.util.nvim")
 local log_view = require("diffbandit.util.log_view")
+local branches_view = require("diffbandit.util.branches_view")
+local stashes_view = require("diffbandit.util.stashes_view")
 
 local M = {}
 
 function M.open_log(config, opts, callbacks)
   return log_view.open(config, opts, callbacks)
+end
+
+function M.open_branches(config, opts, callbacks)
+  return branches_view.open(config, opts, callbacks)
+end
+
+function M.open_stashes(config, opts, callbacks)
+  return stashes_view.open(config, opts, callbacks)
 end
 
 function M.select_branch(root, prompt, callback, opts)
@@ -40,9 +50,11 @@ function M.open_menu(root, callbacks)
   callbacks = callbacks or {}
   local actions = {
     { label = "Local Changes / Commit Panel", id = "changes" },
-    { label = "Compare Branches", id = "compare" },
+    { label = "Branches & Divergence", id = "branches" },
+    { label = "Stashes", id = "stashes" },
     { label = "Show Log", id = "log" },
     { label = "Show Current File History", id = "file_log" },
+    { label = "Compare Branches", id = "compare" },
     { label = "Checkout Branch", id = "checkout" },
   }
   vim.ui.select(actions, {
@@ -56,6 +68,10 @@ function M.open_menu(root, callbacks)
     end
     if action.id == "changes" and callbacks.changes then
       callbacks.changes({ root = root })
+    elseif action.id == "branches" and callbacks.branches then
+      callbacks.branches({ root = root })
+    elseif action.id == "stashes" and callbacks.stashes then
+      callbacks.stashes({ root = root })
     elseif action.id == "compare" and callbacks.compare then
       callbacks.compare({ root = root })
     elseif action.id == "log" and callbacks.log then

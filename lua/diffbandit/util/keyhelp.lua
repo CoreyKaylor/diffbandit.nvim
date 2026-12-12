@@ -24,6 +24,10 @@ M.SECTIONS = {
   "Commit",
   "Folder",
   "Log",
+  "Branches",
+  "Remote",
+  "Stashes",
+  "Workspaces",
 }
 
 local section_rank = {}
