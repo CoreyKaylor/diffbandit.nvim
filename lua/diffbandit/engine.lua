@@ -18,6 +18,21 @@ function M.backend()
   return native.backend()
 end
 
+--- Detailed native acceleration capability summary (all gracefully fall back to Lua).
+function M.capabilities()
+  local has_native = native.available()
+  return {
+    backend = has_native and "rust" or "lua",
+    diff = has_native,
+    merge_resolve = has_native,
+    kitty_ribbons = has_native,
+    kitty_minimap = has_native,
+    commit_graph = has_native,
+    zlib = has_native,
+    display_p3 = has_native,
+  }
+end
+
 --- Fast line-only IntelliJ diff (no word-diff or intra-line emphasis spans).
 --- Ideal for real-time gutter/sign plugins running on every buffer edit.
 ---

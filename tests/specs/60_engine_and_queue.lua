@@ -77,18 +77,104 @@ do
   vim.g.diffbandit_native = false
   native.reset()
   assert_eq(engine.backend(), "lua", "engine.backend() reports 'lua' when native is disabled")
+  assert_eq(engine.capabilities().kitty_minimap, false, "capabilities report lua fallback when native is disabled")
+  assert_eq(engine.capabilities().commit_graph, false, "commit_graph reports false in lua fallback")
+  local lua_p3 = require("diffbandit.kitty.color").srgb_to_display_p3({ 255, 0, 0 })
   local lua_results = run_engine_suite()
 
-  -- When the native library is available in this test environment, verify exact parity.
+  -- When the native library is available in this test environment, verify exact parity
+  -- across diff, merge, and all native graphics modules (P3, zlib, minimap, commit graph).
   vim.g.diffbandit_native = saved_native_flag
   native.reset()
   if engine.backend() == "rust" then
+    local caps = engine.capabilities()
+    assert_eq(caps.kitty_minimap, true, "native enables kitty_minimap")
+    assert_eq(caps.commit_graph, true, "native enables commit_graph")
+    assert_eq(caps.zlib, true, "native enables zlib")
+    assert_eq(caps.display_p3, true, "native enables display_p3")
+
     local rust_results = run_engine_suite()
     assert_eq(vim.deep_equal(rust_results.ranges, lua_results.ranges), true, "Rust/Lua compare_lines parity")
     assert_eq(vim.deep_equal(rust_results.hunks, lua_results.hunks), true, "Rust/Lua compute_hunks parity")
     assert_eq(vim.deep_equal(rust_results.spans, lua_results.spans), true, "Rust/Lua changed_spans parity")
     assert_eq(vim.deep_equal(rust_results.clean, lua_results.clean), true, "Rust/Lua resolve_simple clean parity")
     assert_eq(rust_results.conflict.resolved, lua_results.conflict.resolved, "Rust/Lua resolve_simple conflict parity")
+
+    -- Native Display P3 parity & native zlib compression.
+    local rust_p3 = require("diffbandit.kitty.color").srgb_to_display_p3({ 255, 0, 0 })
+    assert_eq(vim.deep_equal(rust_p3, lua_p3), true, "Rust/Lua Display P3 parity")
+    local z_mod = require("diffbandit.kitty.zlib")
+    assert_eq(z_mod.available(), true, "native zlib is available")
+    local z_bytes = z_mod.compress(string.rep("\0\0\0\0", 256), 1)
+    assert_eq(type(z_bytes) == "string" and #z_bytes > 0 and #z_bytes < 256, true, "native zlib compresses cleanly")
+
+    -- Native minimap RGBA + pixel hit-test.
+    local api = assert(native.get())
+    local mm_bytes, mm_w, mm_h = api.render_minimap_rgba(
+      { { kind = "add", start_line = 10, line_count = 4, active = true } },
+      {
+        cols = 1,
+        rows = 10,
+        cell_w = 10,
+        cell_h = 20,
+        total_lines = 100,
+        viewport_top = 1,
+        viewport_lines = 25,
+        cursor_line = 12,
+        palette = {
+          add = { 166, 227, 161 },
+          delete = { 243, 139, 168 },
+          change = { 137, 180, 250 },
+          active_border = { 249, 226, 175 },
+          viewport_fill = { 205, 214, 244 },
+          viewport_border = { 127, 132, 156 },
+          cursor = { 245, 224, 220 },
+        },
+      }
+    )
+    assert_eq(mm_w, 10, "native minimap width px")
+    assert_eq(mm_h, 200, "native minimap height px")
+    assert_eq(#mm_bytes, 10 * 200 * 4, "native minimap RGBA byte length")
+    assert_eq(api.minimap_line_for_pixel_y(100, 200, 100), 51, "native minimap pixel-to-line mapping")
+
+    -- Native commit graph (connected box-drawing cells + Bezier RGBA).
+    local graph_commits = {
+      { hash = "M", parents = { "A", "B" }, is_head = true },
+      { hash = "B", parents = { "Base" } },
+      { hash = "A", parents = { "Base" } },
+      { hash = "Base", parents = {} },
+    }
+    local gcells = assert(api.render_graph_cells(graph_commits, 4))
+    assert_eq(gcells.max_lanes, 2, "native graph max_lanes")
+    assert_eq(#gcells.rows, 4, "native graph row count")
+    assert_eq(gcells.rows[1].text, "◉─╮ ", "native graph HEAD merge cell row")
+    assert_eq(gcells.rows[4].text, "●─╯ ", "native graph converge cell row")
+    assert_eq(gcells.rows[1].cell_colors[1], 254, "native graph HEAD gold color code")
+
+    local gbytes, gw, gh = api.render_graph_rgba(graph_commits, {
+      cols = 4,
+      rows = 4,
+      cell_w = 10,
+      cell_h = 20,
+      start_row = 0,
+      selected_row = 0,
+      palette = {
+        bg = { 30, 30, 46 },
+        selected_bg = { 49, 50, 68 },
+        head_core = { 249, 226, 175 },
+        lane_colors = {
+          { 137, 180, 250 }, { 166, 227, 161 }, { 203, 166, 247 }, { 250, 179, 135 },
+          { 148, 226, 213 }, { 243, 139, 168 }, { 249, 226, 175 }, { 137, 220, 235 },
+        },
+      },
+    })
+    assert_eq(gw, 40, "native graph RGBA width px")
+    assert_eq(gh, 80, "native graph RGBA height px")
+    assert_eq(#gbytes, 40 * 80 * 4, "native graph RGBA byte length")
+
+    -- Native pressure core width.
+    local pw = api.pressure_core_width(rust_results.hunks, 3, 24, 20)
+    assert_eq(pw >= 5 and pw <= 24, true, "native pressure_core_width returns bounded width")
   end
 end
 

@@ -344,29 +344,60 @@ function Session:render_overviews()
   local right_height = math.max(1, nvim.get_window_height(self.right_win))
   local left_cursor = vim.api.nvim_win_is_valid(self.left_win) and vim.api.nvim_win_get_cursor(self.left_win)[1] or 1
   local right_cursor = vim.api.nvim_win_is_valid(self.right_win) and vim.api.nvim_win_get_cursor(self.right_win)[1] or 1
+  local left_topline = vim.api.nvim_win_is_valid(self.left_win) and nvim.get_win_view_topline(self.left_win) or 1
+  local right_topline = vim.api.nvim_win_is_valid(self.right_win) and nvim.get_win_view_topline(self.right_win) or 1
 
   set_buffer_options(self.left_overview_buf, { modifiable = true })
   set_buffer_options(self.right_overview_buf, { modifiable = true })
-  overview.render_side_with_marks(
+  local use_kitty_mm = self.connector_renderer == "kitty"
+  local left_ok = use_kitty_mm and overview.render_side_kitty(
+    self,
+    "overview_left",
     self.left_overview_buf,
     self.overview_ns,
     self:overview_marks("left"),
     #((self.view or {}).left or {}),
     left_height,
+    left_topline,
     left_cursor,
-    self.current_chunk,
     self.config
   )
-  overview.render_side_with_marks(
+  if not left_ok then
+    overview.render_side_with_marks(
+      self.left_overview_buf,
+      self.overview_ns,
+      self:overview_marks("left"),
+      #((self.view or {}).left or {}),
+      left_height,
+      left_cursor,
+      self.current_chunk,
+      self.config
+    )
+  end
+  local right_ok = use_kitty_mm and overview.render_side_kitty(
+    self,
+    "overview_right",
     self.right_overview_buf,
     self.overview_ns,
     self:overview_marks("right"),
     #((self.view or {}).right or {}),
     right_height,
+    right_topline,
     right_cursor,
-    self.current_chunk,
     self.config
   )
+  if not right_ok then
+    overview.render_side_with_marks(
+      self.right_overview_buf,
+      self.overview_ns,
+      self:overview_marks("right"),
+      #((self.view or {}).right or {}),
+      right_height,
+      right_cursor,
+      self.current_chunk,
+      self.config
+    )
+  end
   set_buffer_options(self.left_overview_buf, { modifiable = false })
   set_buffer_options(self.right_overview_buf, { modifiable = false })
 end
@@ -1021,6 +1052,9 @@ function Session:request_viewport_rerender()
   local delay = tonumber(config_mod.section(self.config, "ui").scroll_debounce_ms) or 16
   ui.schedule_once(self, "viewport_rerender_scheduled", function()
     self:rerender_for_viewport()
+    if self.connector_renderer == "kitty" then
+      self:request_overview_render()
+    end
   end, delay)
 end
 

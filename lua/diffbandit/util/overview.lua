@@ -1,4 +1,5 @@
 local config_mod = require("diffbandit.config")
+local native = require("diffbandit.native")
 local M = {}
 
 local KIND_PRIORITY = {
@@ -146,6 +147,179 @@ function M.render_side_with_marks(buf, namespace, marks, line_count, height, cur
       priority = 9000,
     })
   end
+end
+
+local function hl_rgb(name, field, fallback)
+  local ok, hl = pcall(vim.api.nvim_get_hl, 0, { name = name, link = false })
+  local v = ok and hl and hl[field] or nil
+  if type(v) == "number" then
+    return { math.floor(v / 65536) % 256, math.floor(v / 256) % 256, v % 256 }
+  end
+  return fallback
+end
+
+local function mix_rgb(a, b, t)
+  local inv = 1 - t
+  return {
+    math.floor(a[1] * inv + b[1] * t + 0.5),
+    math.floor(a[2] * inv + b[2] * t + 0.5),
+    math.floor(a[3] * inv + b[3] * t + 0.5),
+  }
+end
+
+local function coalesce_marks(marks)
+  local runs = {}
+  for _, m in ipairs(marks or {}) do
+    local line = tonumber(m.line)
+    if line then
+      local prev = runs[#runs]
+      local active = m.current == true
+      if prev and prev.kind == m.kind and prev.active == active
+          and prev.start_line + prev.line_count == line then
+        prev.line_count = prev.line_count + 1
+      else
+        runs[#runs + 1] = {
+          kind = m.kind,
+          start_line = line,
+          line_count = 1,
+          active = active,
+        }
+      end
+    end
+  end
+  return runs
+end
+
+--- Render a pixel-resolution Kitty Graphics overview minimap via native Rust
+--- FFI (`libdiffbandit_ffi`). Returns `true` when rendered, or `false` to fall
+--- back to the pure-Lua cell overview (`render_side_with_marks`).
+function M.render_side_kitty(host, slot, buf, namespace, marks, line_count, height, topline, cursor_line, config)
+  if not (buf and vim.api.nvim_buf_is_valid(buf)) then
+    return false
+  end
+  if overview_config(config).kitty == false then
+    return false
+  end
+  local api = native.get()
+  if not (api and api.render_minimap_rgba) then
+    return false
+  end
+
+  local kitty_canvas = require("diffbandit.kitty.canvas")
+  local kitty_color = require("diffbandit.kitty.color")
+  local detect = require("diffbandit.kitty.detect")
+  local protocol = require("diffbandit.kitty.protocol")
+  local zlib = require("diffbandit.kitty.zlib")
+
+  local cols = M.width(config)
+  local rows = math.min(math.max(1, tonumber(height) or 1), protocol.MAX_INDEX + 1)
+  local total = math.max(1, tonumber(line_count) or 1)
+  local cell = detect.cell_size(config)
+  local cw, ch = math.max(1, cell.w or 10), math.max(1, cell.h or 20)
+  local space = kitty_color.image_colorspace(config)
+
+  local normal_fg = hl_rgb("Normal", "fg", { 205, 214, 244 })
+  local add_bg = hl_rgb("DiffBanditOverviewAdd", "bg", { 43, 89, 66 })
+  local del_bg = hl_rgb("DiffBanditOverviewDelete", "bg", { 94, 46, 61 })
+  local chg_bg = hl_rgb("DiffBanditOverviewChange", "bg", { 42, 67, 101 })
+  local palette = {
+    add = mix_rgb(add_bg, { 166, 227, 161 }, 0.45),
+    delete = mix_rgb(del_bg, { 243, 139, 168 }, 0.45),
+    change = mix_rgb(chg_bg, { 137, 180, 250 }, 0.45),
+    active_border = hl_rgb("DiffBanditOverviewCursor", "fg", { 249, 226, 175 }),
+    viewport_fill = normal_fg,
+    viewport_border = hl_rgb("LineNr", "fg", { 127, 132, 156 }),
+    cursor = hl_rgb("DiffBanditOverviewCursor", "fg", { 245, 224, 220 }),
+  }
+
+  local runs = coalesce_marks(marks)
+  local run_parts = {}
+  for i, r in ipairs(runs) do
+    run_parts[i] = string.format("%s:%d:%d:%d", r.kind:sub(1, 1), r.start_line, r.line_count, r.active and 1 or 0)
+  end
+  local cur = cursor_enabled(config) and cursor_line or 0
+  local top = math.max(1, tonumber(topline) or 1)
+  local pal_key = table.concat({
+    space,
+    table.concat(palette.add, ","),
+    table.concat(palette.delete, ","),
+    table.concat(palette.change, ","),
+    table.concat(palette.cursor, ","),
+  }, ";")
+  local key = table.concat({
+    cols, rows, cw, ch, total, top, cur, pal_key, table.concat(run_parts, ","),
+  }, "|")
+
+  host.kitty_states = host.kitty_states or {}
+  local st = host.kitty_states[slot]
+  if not st then
+    st = kitty_canvas.new_state()
+    host.kitty_states[slot] = st
+  end
+
+  local ok_bg, ctx_hl = pcall(vim.api.nvim_get_hl, 0, { name = "DiffBanditOverviewContext", link = false })
+  local bg = ok_bg and ctx_hl and ctx_hl.bg or nil
+  local ok_hl, cur_hl = pcall(vim.api.nvim_get_hl, 0, { name = st.hl, link = false })
+  if not (ok_hl and cur_hl and cur_hl.fg == st.id and cur_hl.bg == bg) then
+    vim.api.nvim_set_hl(0, st.hl, { fg = protocol.id_to_hex(st.id), bg = bg })
+  end
+
+  if key ~= st.last_key then
+    local bytes, width_px, height_px = api.render_minimap_rgba(runs, {
+      cols = cols,
+      rows = rows,
+      cell_w = cw,
+      cell_h = ch,
+      total_lines = total,
+      viewport_top = top,
+      viewport_lines = rows,
+      cursor_line = cur,
+      palette = palette,
+      display_p3 = space == "display-p3",
+    })
+    if width_px == 0 or height_px == 0 or #bytes == 0 then
+      return false
+    end
+    local kitty_cfg = (((config or {}).ui or {}).kitty) or {}
+    local payload, compressed = bytes, false
+    if kitty_cfg.compress ~= false then
+      local z = zlib.compress(bytes, 1)
+      if z and #z < #bytes then
+        payload, compressed = z, true
+      end
+    end
+    local chunks = protocol.transmit({
+      id = st.id,
+      width = width_px,
+      height = height_px,
+      cols = cols,
+      rows = rows,
+      medium = "d",
+      data = payload,
+      compressed = compressed,
+      quiet = 1,
+    })
+    local grid = cols .. "x" .. rows
+    if st.placed_grid and st.placed_grid ~= grid then
+      table.insert(chunks, 1, protocol.delete(st.id))
+    end
+    st.placed_grid = grid
+    st.transmits = st.transmits + 1
+    st.last_key = key
+    detect.send(chunks)
+    detect.note_transmit()
+  end
+
+  local lines = {}
+  for r = 0, rows - 1 do
+    lines[r + 1] = protocol.placeholder_run(r, 0, cols) or string.rep(" ", cols)
+  end
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.api.nvim_buf_clear_namespace(buf, namespace, 0, -1)
+  for r = 0, rows - 1 do
+    vim.api.nvim_buf_add_highlight(buf, namespace, st.hl, r, 0, -1)
+  end
+  return true
 end
 
 return M

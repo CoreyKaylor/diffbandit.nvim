@@ -4,6 +4,8 @@
 -- Returns nil whenever ffi or libz is unavailable; callers send uncompressed.
 local M = {}
 
+local native = require("diffbandit.native")
+
 local ok_ffi, ffi = pcall(require, "ffi")
 local lib = nil
 
@@ -25,6 +27,10 @@ if ok_ffi then
 end
 
 function M.available()
+  local api = native.get()
+  if api and api.zlib_compress then
+    return true
+  end
   return lib ~= nil
 end
 
@@ -33,6 +39,13 @@ local len_box = ok_ffi and ffi.new("unsigned long[1]") or nil
 
 --- Compress `data` (string) at `level` (default 1: fastest). nil on failure.
 function M.compress(data, level)
+  local api = native.get()
+  if api and api.zlib_compress then
+    local out = api.zlib_compress(data)
+    if out then
+      return out
+    end
+  end
   if not lib then
     return nil
   end

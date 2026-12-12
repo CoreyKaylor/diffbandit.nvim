@@ -631,11 +631,15 @@ do
     vim.o.winborder = saved_winborder
     assert_eq(session.connector_renderer, "kitty", "forced kitty mode")
     assert_eq(st ~= nil, true, "session owns a canvas state")
-    assert_eq(count_matching(",i=" .. st.id .. ","), st.transmits, "every transmit targets our image id")
-    assert_eq(count_matching("\27_Ga=T,U=1,f=32,"), st.transmits, "every transmit is a virtual (placeholder) placement")
+    local total_transmits = st.transmits
+    for _, extra in pairs(session.kitty_states or {}) do
+      total_transmits = total_transmits + (extra.transmits or 0)
+    end
+    assert_eq(count_matching(",i=" .. st.id .. ","), st.transmits, "every connector transmit targets our image id")
+    assert_eq(count_matching("\27_Ga=T,U=1,f=32,"), total_transmits, "every transmit is a virtual (placeholder) placement")
     assert_eq(st.transmits >= 1, true, "image transmitted")
     if require("diffbandit.kitty.zlib").available() then
-      assert_eq(count_matching(",o=z,"), st.transmits, "direct transmissions are zlib-compressed")
+      assert_eq(count_matching(",o=z,"), total_transmits, "direct transmissions are zlib-compressed")
     end
     local hl = vim.api.nvim_get_hl(0, { name = st.hl, link = false })
     assert_eq(hl.fg, st.id, "placeholder highlight fg encodes the image id")

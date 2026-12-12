@@ -16,11 +16,110 @@ local ui = require("diffbandit.util.ui")
 local keyhelp = require("diffbandit.util.keyhelp")
 local config_mod = require("diffbandit.config")
 local state = require("diffbandit.state")
+local native = require("diffbandit.native")
 
 local M = {}
 
 local WINHL = "Normal:DiffBanditStatus,NormalNC:DiffBanditStatus,CursorLine:DiffBanditCursorLine"
 local DETAILS_DEBOUNCE_MS = 40
+
+local GRAPH_LANE_HEX = {
+  0x89b4fa, -- sky blue
+  0xa6e3a1, -- mint green
+  0xcba6f7, -- lavender
+  0xfab387, -- peach
+  0x94e2d5, -- teal
+  0xf38ba8, -- rose
+  0xf9e2af, -- gold
+  0x89dceb, -- cyan
+}
+local GRAPH_LANE_RGB = {
+  { 0x89, 0xb4, 0xfa },
+  { 0xa6, 0xe3, 0xa1 },
+  { 0xcb, 0xa6, 0xf7 },
+  { 0xfa, 0xb3, 0x87 },
+  { 0x94, 0xe2, 0xd5 },
+  { 0xf3, 0x8b, 0xa8 },
+  { 0xf9, 0xe2, 0xaf },
+  { 0x89, 0xdc, 0xeb },
+}
+local GRAPH_HEAD_RGB = { 0xf9, 0xe2, 0xaf }
+local graph_hls_installed = false
+
+local function ensure_graph_highlights()
+  if graph_hls_installed then
+    return
+  end
+  for i = 0, 7 do
+    vim.api.nvim_set_hl(0, "DiffBanditGraphLane" .. i, { fg = GRAPH_LANE_HEX[i + 1], default = true })
+  end
+  vim.api.nvim_set_hl(0, "DiffBanditGraphHead", { fg = 0xf9e2af, bold = true, default = true })
+  graph_hls_installed = true
+end
+
+local function hl_rgb(name, field, fallback)
+  local ok, hl = pcall(vim.api.nvim_get_hl, 0, { name = name, link = false })
+  local v = ok and hl and hl[field] or nil
+  if type(v) == "number" then
+    return { math.floor(v / 65536) % 256, math.floor(v / 256) % 256, v % 256 }
+  end
+  return fallback
+end
+
+local function graph_cols_for(browser)
+  local gc = browser.graph_cells
+  if not gc then
+    return 0
+  end
+  return math.max(4, math.min(16, math.max(1, gc.max_lanes or 1) * 2))
+end
+
+local function ensure_graph_cells(browser)
+  local api = native.get()
+  if not (api and api.render_graph_cells) or #(browser.commits or {}) == 0 then
+    browser.graph_cells = nil
+    return nil
+  end
+  if not browser.graph_cells then
+    browser.graph_cells = api.render_graph_cells(browser.commits, 0)
+  end
+  return browser.graph_cells
+end
+
+local function add_graph_prefix(line, grow)
+  if not grow or not grow.text then
+    return
+  end
+  ensure_graph_highlights()
+  local text = grow.text
+  local colors = grow.cell_colors or {}
+  local pos = 1
+  local len = #text
+  local ci = 1
+  while pos <= len do
+    local b = text:byte(pos)
+    local step = 1
+    if b >= 0xF0 then
+      step = 4
+    elseif b >= 0xE0 then
+      step = 3
+    elseif b >= 0xC0 then
+      step = 2
+    end
+    local ch = text:sub(pos, pos + step - 1)
+    local cid = colors[ci]
+    local hl = nil
+    if cid == 254 then
+      hl = "DiffBanditGraphHead"
+    elseif cid and cid < 8 then
+      hl = "DiffBanditGraphLane" .. cid
+    end
+    line.add(ch, hl)
+    pos = pos + step
+    ci = ci + 1
+  end
+  line.add(" ")
+end
 
 local function log_config(config)
   return (config_mod.section(config, "git") or {}).log or {}
@@ -106,8 +205,11 @@ local function measure(browser, width)
   return widths
 end
 
-local function build_row(browser, commit, widths, width)
+local function build_row(browser, commit, widths, width, graph_row)
   local line = line_builder()
+  if graph_row then
+    add_graph_prefix(line, graph_row)
+  end
   line.add(pad_right(commit.short_hash or "", widths.hash), "DiffBanditLogHash")
   line.add("  ")
   line.add(pad_left(M.age(commit.time, widths.now), widths.age), "DiffBanditMutedText")
@@ -211,9 +313,212 @@ local function list_width(browser)
   return 80
 end
 
+local function close_kitty_graph(browser)
+  local st = browser.kitty_graph_state
+  if not st then
+    return
+  end
+  browser.kitty_graph_state = nil
+  local kitty_canvas = require("diffbandit.kitty.canvas")
+  kitty_canvas.destroy_state(st)
+end
+
+local function paint_kitty_graph(browser)
+  if browser.disposed then
+    close_kitty_graph(browser)
+    return
+  end
+  local api = native.get()
+  local gc = browser.graph_cells
+  if not (api and api.render_graph_rgba and gc and #(browser.commits or {}) > 0) then
+    close_kitty_graph(browser)
+    return
+  end
+  local detect = require("diffbandit.kitty.detect")
+  if detect.failed() or detect.resolve(browser.config) ~= "kitty" then
+    close_kitty_graph(browser)
+    return
+  end
+  local pane = active_pane(browser)
+  local win = pane and pane.win or nil
+  if not (win and vim.api.nvim_win_is_valid(win)) then
+    close_kitty_graph(browser)
+    return
+  end
+  if vim.api.nvim_win_get_tabpage(win) ~= vim.api.nvim_get_current_tabpage() then
+    close_kitty_graph(browser)
+    return
+  end
+
+  local cols = graph_cols_for(browser)
+  local win_h = vim.fn.winheight(win)
+  local win_w = vim.api.nvim_win_get_width(win)
+  if cols < 2 or win_h < 2 or win_w <= cols + 8 then
+    close_kitty_graph(browser)
+    return
+  end
+
+  local topline = vim.fn.line("w0", win)
+  local first_commit = math.max(1, topline - 1) -- buffer row 1 is header
+  local row_offset = topline == 1 and 1 or 0
+  local avail_rows = win_h - row_offset
+  local vis_rows = math.min(#browser.commits - first_commit + 1, avail_rows)
+  local protocol = require("diffbandit.kitty.protocol")
+  vis_rows = math.min(vis_rows, protocol.MAX_INDEX + 1)
+  if vis_rows < 1 then
+    close_kitty_graph(browser)
+    return
+  end
+
+  local cursor_line = vim.api.nvim_win_get_cursor(win)[1]
+  local sel_commit = cursor_line - 1
+  local sel_vis = nil
+  if sel_commit >= first_commit and sel_commit < first_commit + vis_rows then
+    sel_vis = sel_commit - first_commit
+  end
+
+  local kitty_canvas = require("diffbandit.kitty.canvas")
+  local kitty_color = require("diffbandit.kitty.color")
+  local winbar = require("diffbandit.util.winbar")
+  local zlib = require("diffbandit.kitty.zlib")
+
+  local st = browser.kitty_graph_state
+  if not st then
+    st = kitty_canvas.new_state()
+    browser.kitty_graph_state = st
+  end
+
+  local cell = detect.cell_size(browser.config)
+  local cw, ch = math.max(1, cell.w or 10), math.max(1, cell.h or 20)
+  local space = kitty_color.image_colorspace(browser.config)
+  local bg_rgb = hl_rgb("DiffBanditStatus", "bg", hl_rgb("Normal", "bg", { 30, 30, 46 }))
+  local sel_rgb = hl_rgb("DiffBanditPanelCurrent", "bg", hl_rgb("CursorLine", "bg", bg_rgb))
+
+  local ok_bg, st_hl = pcall(vim.api.nvim_get_hl, 0, { name = "DiffBanditStatus", link = false })
+  local bg_num = ok_bg and st_hl and st_hl.bg or nil
+  local ok_hl, cur_hl = pcall(vim.api.nvim_get_hl, 0, { name = st.hl, link = false })
+  if not (ok_hl and cur_hl and cur_hl.fg == st.id and cur_hl.bg == bg_num) then
+    vim.api.nvim_set_hl(0, st.hl, { fg = protocol.id_to_hex(st.id), bg = bg_num })
+  end
+
+  local key = table.concat({
+    cols, vis_rows, cw, ch, first_commit, tostring(sel_vis), space,
+    table.concat(bg_rgb, ","), table.concat(sel_rgb, ","),
+  }, "|")
+
+  if key ~= st.last_key then
+    local bytes, w_px, h_px = api.render_graph_rgba(browser.commits, {
+      cols = cols,
+      rows = vis_rows,
+      cell_w = cw,
+      cell_h = ch,
+      start_row = first_commit - 1,
+      selected_row = sel_vis,
+      palette = {
+        bg = bg_rgb,
+        selected_bg = sel_rgb,
+        head_core = GRAPH_HEAD_RGB,
+        lane_colors = GRAPH_LANE_RGB,
+      },
+      display_p3 = space == "display-p3",
+    })
+    if w_px == 0 or h_px == 0 or #bytes == 0 then
+      close_kitty_graph(browser)
+      return
+    end
+    local kitty_cfg = (((browser.config or {}).ui or {}).kitty) or {}
+    local payload, compressed = bytes, false
+    if kitty_cfg.compress ~= false then
+      local z = zlib.compress(bytes, 1)
+      if z and #z < #bytes then
+        payload, compressed = z, true
+      end
+    end
+    local chunks = protocol.transmit({
+      id = st.id,
+      width = w_px,
+      height = h_px,
+      cols = cols,
+      rows = vis_rows,
+      medium = "d",
+      data = payload,
+      compressed = compressed,
+      quiet = 1,
+    })
+    local grid = cols .. "x" .. vis_rows
+    if st.placed_grid and st.placed_grid ~= grid then
+      table.insert(chunks, 1, protocol.delete(st.id))
+    end
+    st.placed_grid = grid
+    st.transmits = st.transmits + 1
+    st.last_key = key
+    detect.send(chunks)
+    detect.note_transmit()
+  end
+
+  if not (st.float_buf and vim.api.nvim_buf_is_valid(st.float_buf)) then
+    local buf = vim.api.nvim_create_buf(false, true)
+    vim.bo[buf].bufhidden = "hide"
+    vim.bo[buf].buftype = "nofile"
+    vim.bo[buf].swapfile = false
+    vim.bo[buf].undolevels = -1
+    st.float_buf = buf
+    st.float_lines_key = nil
+  end
+  local lkey = cols .. "x" .. vis_rows
+  if st.float_lines_key ~= lkey then
+    local lines = {}
+    for r = 0, vis_rows - 1 do
+      lines[r + 1] = protocol.placeholder_run(r, 0, cols) or ""
+    end
+    vim.bo[st.float_buf].modifiable = true
+    vim.api.nvim_buf_set_lines(st.float_buf, 0, -1, false, lines)
+    vim.bo[st.float_buf].modifiable = false
+    st.float_lines_key = lkey
+  end
+
+  local pos = vim.api.nvim_win_get_position(win)
+  local cfg = {
+    relative = "editor",
+    row = pos[1] + winbar.rows(win) + row_offset,
+    col = pos[2],
+    width = cols,
+    height = vis_rows,
+    focusable = false,
+    zindex = 1,
+    border = "none",
+  }
+  local ckey = table.concat({ cfg.row, cfg.col, cfg.width, cfg.height }, ":")
+  if st.float_win and vim.api.nvim_win_is_valid(st.float_win) then
+    if st.float_cfg_key ~= ckey then
+      pcall(vim.api.nvim_win_set_config, st.float_win, cfg)
+      st.float_cfg_key = ckey
+    end
+  else
+    local open_cfg = vim.tbl_extend("force", cfg, { style = "minimal", noautocmd = true, mouse = false })
+    local ok, fwin = pcall(vim.api.nvim_open_win, st.float_buf, false, open_cfg)
+    if not ok then
+      open_cfg.mouse = nil
+      ok, fwin = pcall(vim.api.nvim_open_win, st.float_buf, false, open_cfg)
+    end
+    if ok and fwin then
+      vim.wo[fwin].winhighlight = table.concat({
+        "Normal:" .. st.hl, "NormalNC:" .. st.hl, "NormalFloat:" .. st.hl, "EndOfBuffer:" .. st.hl,
+      }, ",")
+      vim.wo[fwin].wrap = false
+      vim.wo[fwin].cursorline = false
+      vim.wo[fwin].winblend = 0
+      vim.wo[fwin].fillchars = "eob: "
+      st.float_win = fwin
+      st.float_cfg_key = ckey
+    end
+  end
+end
+
 local function render_log(browser)
   local width = list_width(browser)
   browser.rendered_width = width
+  local graph_cells = ensure_graph_cells(browser)
   local widths = measure(browser, width)
   local header = string.format("Git Log (%d)", #browser.commits)
   if browser.stats_loading then
@@ -222,7 +527,8 @@ local function render_log(browser)
   local lines = { header }
   local marks = { { 0, 0, #header, "DiffBanditStatusAccent" } }
   for index, commit in ipairs(browser.commits) do
-    local line = build_row(browser, commit, widths, width)
+    local grow = graph_cells and graph_cells.rows and graph_cells.rows[index] or nil
+    local line = build_row(browser, commit, widths, width, grow)
     lines[#lines + 1] = line.text()
     for _, mark in ipairs(line.marks) do
       marks[#marks + 1] = { index, mark[1], mark[2], mark[3] }
@@ -240,6 +546,7 @@ local function render_log(browser)
   keyhelp.place_hint(browser.buf, browser.ns, 0,
     keyhelp.hint(config_mod.section(browser.config, "navigation").help_key))
   nvim.set_buffer_options(browser.buf, { modifiable = false })
+  paint_kitty_graph(browser)
 end
 
 -- Counting every commit's changes is a second, slower walk, so the list
@@ -636,6 +943,7 @@ function M.undock(browser, tabpage)
     return false
   end
   browser.docks[tabpage] = nil
+  close_kitty_graph(browser)
   if dock.details_win and vim.api.nvim_win_is_valid(dock.details_win) then
     pcall(vim.api.nvim_win_close, dock.details_win, true)
   end
@@ -698,6 +1006,13 @@ function M.open(config, opts, callbacks)
   end
   state.register_view(browser)
   local group = vim.api.nvim_create_augroup("DiffBanditGitLog" .. browser.buf, { clear = true })
+  browser.kitty_unsub = require("diffbandit.kitty.detect").on_change(function()
+    if not browser.disposed then
+      vim.schedule(function()
+        paint_kitty_graph(browser)
+      end)
+    end
+  end)
   vim.api.nvim_create_autocmd("BufWipeout", {
     group = group,
     buffer = browser.buf,
@@ -705,6 +1020,11 @@ function M.open(config, opts, callbacks)
     callback = function()
       state.unregister_view(browser)
       browser.disposed = true
+      if browser.kitty_unsub then
+        browser.kitty_unsub()
+        browser.kitty_unsub = nil
+      end
+      close_kitty_graph(browser)
       for _, pane in ipairs(panes(browser)) do
         close_details(browser, pane)
       end
@@ -742,6 +1062,8 @@ function M.open(config, opts, callbacks)
     callback = function()
       if browser.rendered_width ~= list_width(browser) then
         render_log(browser)
+      else
+        paint_kitty_graph(browser)
       end
       schedule_details(browser)
     end,
@@ -750,8 +1072,23 @@ function M.open(config, opts, callbacks)
     group = group,
     buffer = browser.buf,
     callback = function()
+      paint_kitty_graph(browser)
       schedule_details(browser)
       browser.schedule_follow()
+    end,
+  })
+  vim.api.nvim_create_autocmd("WinScrolled", {
+    group = group,
+    callback = function()
+      paint_kitty_graph(browser)
+    end,
+  })
+  vim.api.nvim_create_autocmd("TabEnter", {
+    group = group,
+    callback = function()
+      vim.schedule(function()
+        paint_kitty_graph(browser)
+      end)
     end,
   })
   vim.api.nvim_create_autocmd("WinResized", {
@@ -776,6 +1113,7 @@ function M.open(config, opts, callbacks)
 
   -- Close the home pane (where the log was opened), leaving any docks.
   function browser.close_home()
+    close_kitty_graph(browser)
     close_details(browser)
     if browser.win and vim.api.nvim_win_is_valid(browser.win) then
       if not pcall(vim.api.nvim_win_close, browser.win, true) then

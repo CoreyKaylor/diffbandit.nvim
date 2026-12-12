@@ -10,6 +10,8 @@
 -- bands and underlines render identically.
 local M = {}
 
+local native = require("diffbandit.native")
+
 -- Linear sRGB -> linear Display P3 (both D65), as used by Ghostty.
 local SRGB_TO_P3 = {
   { 0.8224621, 0.1775380, 0.0000000 },
@@ -37,6 +39,10 @@ end
 
 --- { r, g, b } (0-255, sRGB) -> { r, g, b } (0-255, Display P3).
 function M.srgb_to_display_p3(rgb)
+  local api = native.get()
+  if api and api.srgb_to_display_p3 then
+    return api.srgb_to_display_p3(rgb)
+  end
   local lin = { linearize(rgb[1]), linearize(rgb[2]), linearize(rgb[3]) }
   local out = {}
   for i = 1, 3 do

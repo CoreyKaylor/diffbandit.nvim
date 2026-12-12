@@ -178,13 +178,13 @@ function M.attach(host, opts)
   return host.connector_renderer
 end
 
---- Drop the terminal images a host owns (single canvas or merge pair slots).
+--- Drop the terminal images a host owns (single canvas, overview minimaps, or merge pair slots).
 function M.release(host)
-  canvas.destroy(host)
   for slot, st in pairs(host.kitty_states or {}) do
     canvas.destroy_state(st)
     host.kitty_states[slot] = nil
   end
+  canvas.destroy(host)
 end
 
 function M.invalidate(host)

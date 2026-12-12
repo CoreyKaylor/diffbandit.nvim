@@ -16,7 +16,7 @@
 
 local M = {}
 
-local ABI_VERSION = 1
+local ABI_VERSION = 2
 
 local cdef_installed = false
 local cached_loaded = false
@@ -261,8 +261,126 @@ DbBytesResult *db_render_ribbons_rgba(
     const DbRenderSpec *spec
 );
 
+DbBytesResult *db_render_ribbons_kitty(
+    const DbRibbon *ribbons,
+    size_t ribbons_len,
+    const DbRenderSpec *spec,
+    uint32_t image_id,
+    bool compress,
+    bool tmux_wrap
+);
+
 DbBytesResult *db_zlib_compress(const uint8_t *ptr, size_t len);
 void db_bytes_result_free(DbBytesResult *result);
+
+typedef struct {
+    uint32_t kind;
+    uint32_t start_line;
+    uint32_t line_count;
+    uint8_t active;
+    uint8_t _pad[3];
+} DbMinimapMark;
+
+typedef struct {
+    uint32_t cols;
+    uint32_t rows;
+    uint32_t cell_w;
+    uint32_t cell_h;
+    uint32_t total_lines;
+    uint32_t cursor_line;
+    double viewport_top;
+    double viewport_lines;
+    DbRgb track_bg;
+    DbRgb add;
+    DbRgb delete_;
+    DbRgb change;
+    DbRgb active_border;
+    DbRgb viewport_fill;
+    DbRgb viewport_border;
+    DbRgb cursor;
+    uint8_t has_track_bg;
+    uint8_t display_p3;
+    uint8_t _pad[2];
+} DbMinimapSpec;
+
+DbBytesResult *db_render_minimap_rgba(
+    const DbMinimapMark *marks,
+    size_t marks_len,
+    const DbMinimapSpec *spec
+);
+uint32_t db_minimap_line_for_pixel_y(uint32_t py, uint32_t height_px, uint32_t total_lines);
+
+typedef struct {
+    DbSlice hash;
+    const DbSlice *parents;
+    size_t parents_len;
+    uint8_t is_head;
+    uint8_t _pad[7];
+} DbGraphCommit;
+
+typedef struct {
+    uint32_t cols;
+    uint32_t rows;
+    uint32_t cell_w;
+    uint32_t cell_h;
+    uint32_t start_row;
+    uint32_t selected_row;
+    DbRgb bg;
+    DbRgb selected_bg;
+    DbRgb head_core;
+    DbRgb lane_colors[8];
+    uint8_t display_p3;
+    uint8_t _pad[3];
+} DbGraphRenderSpec;
+
+typedef struct {
+    const uint8_t *text_ptr;
+    size_t text_len;
+    const uint8_t *cell_colors;
+    size_t cell_colors_len;
+    uint32_t lane;
+    uint32_t color;
+    uint8_t is_head;
+    uint8_t is_merge;
+    uint8_t _pad[2];
+} DbGraphCellsRow;
+
+typedef struct {
+    uint32_t max_lanes;
+    uint32_t _pad;
+    const DbGraphCellsRow *rows;
+    size_t rows_len;
+} DbGraphCellsResult;
+
+DbBytesResult *db_render_graph_rgba(
+    const DbGraphCommit *commits,
+    size_t commits_len,
+    const DbGraphRenderSpec *spec
+);
+
+DbGraphCellsResult *db_render_graph_cells(
+    const DbGraphCommit *commits,
+    size_t commits_len,
+    uint32_t cols
+);
+void db_graph_cells_result_free(DbGraphCellsResult *result);
+
+typedef struct {
+    uint32_t index;
+    uint32_t kind;
+    uint32_t left_start;
+    uint32_t left_count;
+    uint32_t right_start;
+    uint32_t right_count;
+} DbSimpleHunk;
+
+uint32_t db_pressure_core_width(
+    const DbSimpleHunk *hunks,
+    size_t hunks_len,
+    uint32_t min_width,
+    uint32_t max_width,
+    uint32_t viewport_rows
+);
 ]])
   cdef_installed = true
 end
@@ -530,6 +648,259 @@ local function build_api(ffi, lib)
     local out = ffi.string(res.ptr, res.len)
     lib.db_bytes_result_free(res)
     return out
+  end
+
+  local function set_rgb(dst, rgb)
+    if rgb then
+      dst.r, dst.g, dst.b = rgb[1], rgb[2], rgb[3]
+    end
+  end
+
+  function api.render_ribbons_kitty(ribbons, spec, image_id, compress, tmux_wrap)
+    local KIND_CODE = { add = 0, delete = 1, change = 2 }
+    local n = #(ribbons or {})
+    local arr = n > 0 and ffi.new("DbRibbon[?]", n) or nil
+    for i = 1, n do
+      local r = ribbons[i]
+      arr[i - 1].kind = KIND_CODE[r.kind] or 2
+      arr[i - 1].chunk = r.chunk or 0
+      arr[i - 1].lt = r.lt
+      arr[i - 1].lb = r.lb
+      arr[i - 1].rt = r.rt
+      arr[i - 1].rb = r.rb
+      arr[i - 1].active = r.active and 1 or 0
+    end
+    local p = spec.palette or {}
+    local il = spec.insertion_line or {}
+    local cs = ffi.new("DbRenderSpec")
+    cs.cols = spec.cols or 0
+    cs.rows = spec.rows or 0
+    cs.cell_w = spec.cell_w or 0
+    cs.cell_h = spec.cell_h or 0
+    cs.curve_x0 = spec.curve_x0 or -1.0
+    cs.curve_w = spec.curve_w or 0.0
+    cs.min_px = spec.min_px or 0.0
+    cs.border_px = spec.border_px or 0.0
+    cs.ins_thickness = il.thickness or 0.0
+    cs.ins_offset = il.offset ~= nil and il.offset or -1.0
+    if p.add then
+      set_rgb(cs.add_fill, p.add.fill)
+      if p.add.border then
+        set_rgb(cs.add_border, p.add.border)
+        cs.has_add_border = 1
+      end
+    end
+    if p.delete then
+      set_rgb(cs.del_fill, p.delete.fill)
+      if p.delete.border then
+        set_rgb(cs.del_border, p.delete.border)
+        cs.has_del_border = 1
+      end
+    end
+    if p.change then
+      set_rgb(cs.chg_fill, p.change.fill)
+      if p.change.border then
+        set_rgb(cs.chg_border, p.change.border)
+        cs.has_chg_border = 1
+      end
+    end
+    cs.display_p3 = spec.display_p3 and 1 or 0
+    local res = lib.db_render_ribbons_kitty(
+      arr,
+      n,
+      cs,
+      image_id or 1,
+      compress ~= false,
+      tmux_wrap == true
+    )
+    if res == nil then
+      return "", 0, 0
+    end
+    local wire = ffi.string(res.ptr, res.len)
+    local w, h = tonumber(res.width_px), tonumber(res.height_px)
+    lib.db_bytes_result_free(res)
+    return wire, w, h
+  end
+
+  function api.render_minimap_rgba(marks, spec)
+    local KIND_CODE = { add = 0, delete = 1, change = 2 }
+    local n = #(marks or {})
+    local arr = n > 0 and ffi.new("DbMinimapMark[?]", n) or nil
+    for i = 1, n do
+      local m = marks[i]
+      arr[i - 1].kind = KIND_CODE[m.kind] or 2
+      arr[i - 1].start_line = m.start_line or m.line or 1
+      arr[i - 1].line_count = m.line_count or 1
+      arr[i - 1].active = (m.active or m.current) and 1 or 0
+    end
+    local pal = spec.palette or {}
+    local cs = ffi.new("DbMinimapSpec")
+    cs.cols = spec.cols or 1
+    cs.rows = spec.rows or 1
+    cs.cell_w = spec.cell_w or 10
+    cs.cell_h = spec.cell_h or 20
+    cs.total_lines = math.max(1, spec.total_lines or 1)
+    cs.cursor_line = spec.cursor_line or 0
+    cs.viewport_top = spec.viewport_top or 1.0
+    cs.viewport_lines = spec.viewport_lines or 1.0
+    if pal.track_bg then
+      set_rgb(cs.track_bg, pal.track_bg)
+      cs.has_track_bg = 1
+    end
+    set_rgb(cs.add, pal.add)
+    set_rgb(cs.delete_, pal.delete)
+    set_rgb(cs.change, pal.change)
+    set_rgb(cs.active_border, pal.active_border)
+    set_rgb(cs.viewport_fill, pal.viewport_fill)
+    set_rgb(cs.viewport_border, pal.viewport_border)
+    set_rgb(cs.cursor, pal.cursor)
+    cs.display_p3 = spec.display_p3 and 1 or 0
+    local res = lib.db_render_minimap_rgba(arr, n, cs)
+    if res == nil then
+      return "", 0, 0
+    end
+    local bytes = ffi.string(res.ptr, res.len)
+    local w, h = tonumber(res.width_px), tonumber(res.height_px)
+    lib.db_bytes_result_free(res)
+    return bytes, w, h
+  end
+
+  function api.minimap_line_for_pixel_y(py, height_px, total_lines)
+    return tonumber(lib.db_minimap_line_for_pixel_y(py or 0, height_px or 1, total_lines or 1))
+  end
+
+  local function pack_graph_commits(commits)
+    local n = #(commits or {})
+    if n == 0 then
+      return nil, 0, nil
+    end
+    local arr = ffi.new("DbGraphCommit[?]", n)
+    -- Keep parent arrays and strings alive for the duration of the FFI call.
+    local keep = {}
+    for i = 1, n do
+      local c = commits[i]
+      local h = c.hash or ""
+      keep[#keep + 1] = h
+      arr[i - 1].hash.ptr = h
+      arr[i - 1].hash.len = #h
+      local parents = c.parents or {}
+      local pn = #parents
+      if pn > 0 then
+        local parr = ffi.new("DbSlice[?]", pn)
+        for j = 1, pn do
+          local p = parents[j] or ""
+          keep[#keep + 1] = p
+          parr[j - 1].ptr = p
+          parr[j - 1].len = #p
+        end
+        keep[#keep + 1] = parr
+        arr[i - 1].parents = parr
+        arr[i - 1].parents_len = pn
+      else
+        arr[i - 1].parents = nil
+        arr[i - 1].parents_len = 0
+      end
+      local is_head = c.is_head == true
+      if not is_head and type(c.refs) == "table" then
+        for _, r in ipairs(c.refs) do
+          if r == "HEAD" or (type(r) == "string" and r:match("^HEAD %-> ")) then
+            is_head = true
+            break
+          end
+        end
+      end
+      arr[i - 1].is_head = is_head and 1 or 0
+    end
+    return arr, n, keep
+  end
+
+  function api.render_graph_rgba(commits, spec)
+    local arr, n, _keep = pack_graph_commits(commits)
+    if n == 0 then
+      return "", 0, 0
+    end
+    local pal = spec.palette or {}
+    local cs = ffi.new("DbGraphRenderSpec")
+    cs.cols = spec.cols or 4
+    cs.rows = spec.rows or 1
+    cs.cell_w = spec.cell_w or 10
+    cs.cell_h = spec.cell_h or 20
+    cs.start_row = spec.start_row or 0
+    cs.selected_row = spec.selected_row ~= nil and spec.selected_row or 0xFFFFFFFF
+    set_rgb(cs.bg, pal.bg)
+    set_rgb(cs.selected_bg, pal.selected_bg)
+    set_rgb(cs.head_core, pal.head_core)
+    local lanes = pal.lane_colors or {}
+    for i = 0, 7 do
+      set_rgb(cs.lane_colors[i], lanes[i + 1])
+    end
+    cs.display_p3 = spec.display_p3 and 1 or 0
+    local res = lib.db_render_graph_rgba(arr, n, cs)
+    if res == nil then
+      return "", 0, 0
+    end
+    local bytes = ffi.string(res.ptr, res.len)
+    local w, h = tonumber(res.width_px), tonumber(res.height_px)
+    lib.db_bytes_result_free(res)
+    return bytes, w, h
+  end
+
+  function api.render_graph_cells(commits, cols)
+    local arr, n, _keep = pack_graph_commits(commits)
+    if n == 0 then
+      return { max_lanes = 1, rows = {} }
+    end
+    local res = lib.db_render_graph_cells(arr, n, cols or 0)
+    if res == nil then
+      return nil
+    end
+    local rows = {}
+    local count = tonumber(res.rows_len)
+    for i = 0, count - 1 do
+      local r = res.rows[i]
+      local text = ffi.string(r.text_ptr, r.text_len)
+      local c_len = tonumber(r.cell_colors_len)
+      local colors = {}
+      for j = 0, c_len - 1 do
+        colors[j + 1] = tonumber(r.cell_colors[j])
+      end
+      rows[i + 1] = {
+        text = text,
+        cell_colors = colors,
+        lane = tonumber(r.lane),
+        color = tonumber(r.color),
+        is_head = r.is_head ~= 0,
+        is_merge = r.is_merge ~= 0,
+      }
+    end
+    local out = {
+      max_lanes = tonumber(res.max_lanes),
+      rows = rows,
+    }
+    lib.db_graph_cells_result_free(res)
+    return out
+  end
+
+  function api.pressure_core_width(hunks, min_width, max_width, viewport_rows)
+    local KIND_CODE = { add = 0, delete = 1, change = 2 }
+    local n = #(hunks or {})
+    local arr = n > 0 and ffi.new("DbSimpleHunk[?]", n) or nil
+    for i = 1, n do
+      local h = hunks[i]
+      arr[i - 1].index = h.index or i
+      arr[i - 1].kind = KIND_CODE[h.type or h.kind] or 2
+      arr[i - 1].left_start = (h.left and h.left.start) or 0
+      arr[i - 1].left_count = (h.left and h.left.count) or 0
+      arr[i - 1].right_start = (h.right and h.right.start) or 0
+      arr[i - 1].right_count = (h.right and h.right.count) or 0
+    end
+    return tonumber(lib.db_pressure_core_width(
+      arr,
+      n,
+      min_width or 3,
+      max_width or 24,
+      viewport_rows or 0
+    ))
   end
 
   return api
