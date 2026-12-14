@@ -366,13 +366,39 @@ local function read_installed_version(dest_dir)
   return v ~= "" and v or nil
 end
 
+local function sweep_stale_backups(dir)
+  local handle = uv.fs_scandir(dir)
+  if not handle then
+    return
+  end
+  while true do
+    local name = uv.fs_scandir_next(handle)
+    if not name then
+      break
+    end
+    if name:find("%.old%.", 1) then
+      pcall(uv.fs_unlink, dir .. "/" .. name)
+    end
+  end
+end
+
 local function install_file_atomic(src_path, dest_path)
+  local dir = vim.fn.fnamemodify(dest_path, ":h")
+  sweep_stale_backups(dir)
   local tmp_dest = dest_path .. ".tmp." .. tostring(vim.fn.getpid())
   local ok_cp, cp_err = uv.fs_copyfile(src_path, tmp_dest)
   if not ok_cp then
     return false, "failed to copy library to " .. dest_path .. ": " .. tostring(cp_err)
   end
   local ok_mv, mv_err = uv.fs_rename(tmp_dest, dest_path)
+  if not ok_mv and uv.fs_stat(dest_path) then
+    -- On Windows, a loaded DLL cannot be overwritten in-place, but it can be
+    -- renamed aside within the same directory so the new binary takes its name.
+    local backup = dest_path .. ".old." .. tostring(vim.fn.getpid())
+    if uv.fs_rename(dest_path, backup) then
+      ok_mv, mv_err = uv.fs_rename(tmp_dest, dest_path)
+    end
+  end
   if not ok_mv then
     uv.fs_unlink(tmp_dest)
     return false, "failed to move library into " .. dest_path .. ": " .. tostring(mv_err)
@@ -611,11 +637,20 @@ function M.uninstall(opts)
 
   local removed = {}
   for _, dir in ipairs(dirs) do
+    sweep_stale_backups(dir)
     for _, name in ipairs(lib_names) do
       local p = dir .. "/" .. name
       if uv.fs_stat(p) then
-        uv.fs_unlink(p)
-        removed[#removed + 1] = p
+        local ok_rm = uv.fs_unlink(p)
+        if not ok_rm then
+          -- On Windows, a DLL loaded in the current process cannot be unlinked
+          -- directly; rename it aside so future Neovim sessions will not load it.
+          local backup = p .. ".old." .. tostring(vim.fn.getpid())
+          ok_rm = uv.fs_rename(p, backup) ~= nil
+        end
+        if ok_rm then
+          removed[#removed + 1] = p
+        end
       end
     end
     for _, extra in ipairs({ "diffbandit.h", ".version" }) do
