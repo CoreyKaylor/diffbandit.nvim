@@ -1,6 +1,12 @@
-# diffbandit.nvim
+<p align="center">
+  <img src="docs/assets/logo.png" alt="DiffBandit logo" width="160">
+</p>
 
-[![CI](https://github.com/CoreyKaylor/diffbandit.nvim/actions/workflows/ci.yml/badge.svg)](https://github.com/CoreyKaylor/diffbandit.nvim/actions/workflows/ci.yml)
+<h1 align="center">diffbandit.nvim</h1>
+
+<p align="center">
+  <a href="https://github.com/CoreyKaylor/diffbandit.nvim/actions/workflows/ci.yml"><img src="https://github.com/CoreyKaylor/diffbandit.nvim/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+</p>
 
 DiffBandit is a Neovim diff viewer built around a more natural comparison
 model: the source document keeps its original shape and line numbers, the
@@ -33,8 +39,25 @@ documents without distorting either one.
 - Read-only source panes keep filetype-driven syntax highlighting without
   showing source-side diagnostics.
 - Git queue navigation for changed files with `]f` and `[f`.
-- A Git log browser showing each commit's age, refs, and lines added/removed,
-  with a detail pane for the commit under the cursor (message, author, files).
+- A Git log browser (`:DiffBanditGitLog`) with Kitty cubic-bezier commit graph
+  (and pure-Lua 4-way box-drawing DAG fallback), live `/` fuzzy filter, `--all`
+  toggle (`a`), each commit's age, refs, and lines added/removed, detail pane,
+  cherry-pick (`y`), revert (`v`), safe Soft/Mixed/Hard reset (`X`), and
+  interactive rebase (`i`).
+- Full-width **Branches & Divergence** (`:DiffBanditGitBranches` / `B`) and
+  **Stashes** (`:DiffBanditGitStashes` / `S`, including `-u` untracked files)
+  workspaces with embedded Bezier fork diagrams, fuzzy filtering, and clean
+  single-workbench-tab switching (`C`/`L`/`B`/`S`/`O`).
+- **Visual Interactive Rebase Planner** (`:DiffBanditGitRebase`, `i` in Log,
+  `r` in Branches): oldest-to-newest visual plan with `[pick  ]`/`[reword]`/
+  `[squash]`/`[fixup ]`/`[drop  ]` pills, `╰─▲` fold connectors, inline
+  commit-message editor, live `Before → After` preview, `--autostash` toggle,
+  and a **Guided Conflict Recovery Banner** in the commit panel (`gc` Continue,
+  `gs` Skip, `ga` Abort).
+- **Git Reflog Time Machine** (`:DiffBanditGitReflog` / `O`): visual timeline
+  with action badges, live `Delta vs current HEAD` inspector, `<CR>` diff
+  recovery, non-destructive rescue branch (`b`), cherry-pick (`y`), and
+  Soft/Mixed/Hard restore (`r`).
 - Walk a Git log (or one file's history) commit by commit with `]r` and `[r`.
 - Read-only Git workflow review for branch comparisons, commit logs, commit
   changes, and guarded branch checkout.
@@ -45,8 +68,14 @@ documents without distorting either one.
   editable result pane with editor integrations, gutter-guided accept actions,
   and resolve-on-write staging.
 - Native [Jujutsu (jj)](https://github.com/jj-vcs/jj) support: the same
-  review, hunk staging (squash workflow into `@-`), commit panel, log, compare,
+  review, hunk staging (squash workflow into `@-`), commit panel, revset log
+  (`:`) with change actions (`n`/`e`/`d`/`s`/`r`/`b`/`y`/`v`/`D`/`u`),
+  bookmarks workspace, **Operation Log Time Machine** (`:DiffBanditJjOps` / `O`),
   and conflict resolution, plus `bin/diffbandit` as jj's merge and diff editor.
+- Optional native Rust core acceleration via [`diffbandit`](https://github.com/CoreyKaylor/diffbandit)
+  (`libdiffbandit_ffi`) for diffing, word emphasis, simple merge resolution,
+  pixel minimaps, and commit/fork graphs, with an automatic 100% pure-Lua
+  fallback whenever the native library is not installed.
 - Recursive folder comparison with efficient external digest checks and child
   file diffs that return to the folder view.
 - One-column overview gutters that show changed regions proportionally across
@@ -102,10 +131,16 @@ With `lazy.nvim`:
         "DiffBanditCommitPanel",
         "DiffBanditGitMenu",
         "DiffBanditGitLog",
+        "DiffBanditGitBranches",
+        "DiffBanditGitStashes",
+        "DiffBanditGitRebase",
+        "DiffBanditGitReflog",
+        "DiffBanditJjOps",
         "DiffBanditGitCommit",
         "DiffBanditGitCompare",
         "DiffBanditGitCheckout",
         "DiffBanditMerge",
+        "DiffBanditLaunch",
     },
     opts = {},
 }
@@ -218,6 +253,11 @@ Open Git workflow helpers:
 ```vim
 :DiffBanditGitMenu
 :DiffBanditGitLog --all --max-count 50
+:DiffBanditGitBranches
+:DiffBanditGitStashes
+:DiffBanditGitRebase main
+:DiffBanditGitReflog
+:DiffBanditJjOps
 :DiffBanditGitCommit HEAD
 :DiffBanditGitCompare main feature
 :DiffBanditGitCheckout feature
@@ -275,8 +315,13 @@ DiffBandit also exposes common review workflows:
 
 ```vim
 :DiffBanditGitMenu                 " choose common Git actions
-:DiffBanditGitLog                  " browse recent commits
+:DiffBanditGitLog                  " browse recent commits (Bezier DAG + fuzzy filter)
 :DiffBanditGitLog --all -- -- lua  " browse history scoped to a pathspec
+:DiffBanditGitBranches             " full-width Branches & Origin/Divergence workspace
+:DiffBanditGitStashes              " full-width Stashes workspace (tracked + untracked)
+:DiffBanditGitRebase [base]        " Visual Interactive Rebase Planner
+:DiffBanditGitReflog               " Git Reflog Time Machine (auto-routes to jj Ops in jj)
+:DiffBanditJjOps                   " Jujutsu Operation Log Time Machine
 :DiffBanditGitCommit HEAD          " review files changed by one commit
 :DiffBanditGitCompare main feature " compare branches or refs
 :DiffBanditGitCompare main feature --direct
@@ -317,6 +362,32 @@ that file. `gzg` hides the dock and shows it again; a hidden dock stays hidden
 as you walk. Set `git.log.follow = false`
 to swap commits only on `<CR>`, and `git.log.dock = false` to turn the dock
 off (the log then stays open where it was, and reviews open in their own tab).
+
+From the commit panel or any workspace tab, switch cleanly inside a single
+workbench tab using `C` (Changes panel), `L` (Log), `B` (Branches / Bookmarks),
+`S` (Stashes / jj Ops), and `O` (Reflog / Operation Log Time Machine):
+
+- **Branches & Divergence (`:DiffBanditGitBranches` / `B`)**: lists local and
+  remote branches with merge-base origin, ahead/behind divergence, an embedded
+  Kitty cubic-bezier fork graph (with pure-Lua box-drawing fallback), and
+  changed files. Supports `<CR>` compare diff, `<Space>` checkout, `n` new
+  branch, `m` merge, `r` rebase (interactive planner or standard), `d`/`D`
+  delete, `f`/`p`/`P` remote fetch/pull/push, and `/` fuzzy filter.
+- **Stashes (`:DiffBanditGitStashes` / `S`)**: lists stashes with metadata and
+  both tracked and untracked (`-u`) changed files, `<CR>` diff preview, `a`
+  apply, `p` pop, `d` drop, `n`/`Z` create stash, and `/` fuzzy filter.
+- **Visual Interactive Rebase Planner (`:DiffBanditGitRebase`, `i` in Log, `r`
+  in Branches)**: edits the oldest-to-newest commit plan with `p` pick, `r`
+  reword, `s` squash, `f` fixup, `d` drop, `e` inline commit-message editor,
+  `J`/`K` reorder, `A` `--autostash` toggle, live `Before → After` Resulting
+  History preview, and `x` confirm & execute. If a rebase, cherry-pick, or
+  revert hits conflicts, the commit panel displays a **Guided Conflict Recovery
+  Banner** with `gc` Continue, `gs` Skip, and `ga` Abort.
+- **Git Reflog Time Machine (`:DiffBanditGitReflog` / `O`)**: displays
+  `git reflog` with color-coded `[RESET   ]`/`[REBASE  ]`/`[AMEND   ]`/
+  `[COMMIT  ]` pills and a live `Delta vs current HEAD` inspector. Press `<CR>`
+  to diff `HEAD..HEAD@{N}`, `b` to create a non-destructive rescue branch, `y`
+  to cherry-pick a lost commit, or `r`/`X` for Soft/Mixed/Hard restore.
 
 ## Standalone Launcher
 
@@ -410,7 +481,10 @@ force Git in a colocated repo. Revisions accept any jj revset.
 | commit (`:w` in the panel) | describe the staging change and open a fresh one under `@`. With nothing staged, all of `@` is committed. Without a staging change, `jj commit` |
 | amend | stage into and re-describe the commit `@-` |
 | conflicts | `jj resolve --list` entries open in the merge resolver; `:w` writes the working copy |
-| checkout | `jj new <rev>` |
+| checkout | `jj new <rev>` (`e` in Log/Bookmarks runs `jj edit` and auto-opens 3-way merge on conflicts) |
+| log (`L`) | `:` custom revset (`all()`, `mutable()`, `conflicts()`, `trunk()..@`), `n` new/insert/merge, `e` edit, `d` describe, `s` squash, `r` rebase (`-b`/`-s`/`-r`), `b` set bookmark, `y` duplicate, `v` revert, `D` abandon, `u` `jj undo` |
+| bookmarks (`B`) | Local & remote bookmarks with divergence vs `trunk()` (falling back to local `main`/`master`), `<Space>` new, `e` edit, `m` move/set to `@`/`@-`, `M` merge `@ + bookmark`, `r` rebase, `t` track, `D` forget, `u` `jj undo` |
+| operation log (`:DiffBanditJjOps` / `O` / `S`) | Full `jj op log` + syntax-colored `jj op show` inspector, `/` filter, `<CR>`/`r` `jj op restore`, `u` `jj undo` |
 
 This is the jj "squash workflow". The staging change is an undescribed,
 mutable `@-`, and `@` is your scratch space. If `@-` is a described commit (for
@@ -1009,17 +1083,26 @@ require("diffbandit").setup({
 })
 ```
 
-### Diff matching
+### Diff matching & optional native Rust core
 
-Change blocks are computed by a Lua port of the diff engine behind IntelliJ
-IDEA's viewer (Apache 2.0, from `intellij-community`): whitespace-agnostic
-primary matching that ignores "unimportant" lines (braces, blanks) so they
-cannot drag the alignment, boundary sliding toward empty lines, exact
-re-alignment of whitespace-equal lines, and word-driven sub-block splitting
-and intra-line emphasis. Block boundaries match IntelliJ's output exactly
-(verified against the real engine on a large corpus).
-`diff.ignore_whitespace = true` selects the whitespace-ignoring comparison
-policy (whitespace-only changes disappear from the diff).
+Change blocks are computed by a port of the diff engine behind IntelliJ IDEA's
+viewer (Apache 2.0, from `intellij-community`): whitespace-agnostic primary
+matching that ignores "unimportant" lines (braces, blanks) so they cannot drag
+the alignment, boundary sliding toward empty lines, exact re-alignment of
+whitespace-equal lines, and word-driven sub-block splitting and intra-line
+emphasis. Block boundaries match IntelliJ's output exactly (verified against
+the real engine on a large corpus). `diff.ignore_whitespace = true` selects the
+whitespace-ignoring comparison policy (whitespace-only changes disappear from
+the diff).
+
+When the companion native Rust library (`libdiffbandit_ffi` from
+[`diffbandit`](https://github.com/CoreyKaylor/diffbandit)) is installed or
+pointed to via `DIFFBANDIT_NATIVE_LIB`, `diffbandit.nvim` automatically uses it
+over LuaJIT FFI to accelerate line/word diffing, simple 3-way conflict
+resolution, Kitty ribbon & pixel minimap rasterization, and commit/fork DAG
+layout. Whenever the native library is absent (or `DIFFBANDIT_NATIVE=0` is
+set), every feature — including Kitty bezier ribbons, graphs, workspaces, and
+merges — falls back seamlessly to 100% pure Lua.
 
 ## Lua API
 
@@ -1045,6 +1128,11 @@ diffbandit.git({ mode = "all" })
 diffbandit.git_file(nil, { mode = "all" })
 diffbandit.git_menu({})
 diffbandit.git_log({ all = true, max_count = 50 })
+diffbandit.git_branches({})
+diffbandit.git_stashes({})
+diffbandit.git_rebase("main", {})
+diffbandit.git_reflog({})
+diffbandit.jj_ops({})
 diffbandit.git_commit("HEAD")
 diffbandit.git_compare("main", "feature")
 diffbandit.git_compare_branches({})
