@@ -351,6 +351,69 @@ end, {
   desc = "Run the bin/diffbandit launcher (reads $DIFFBANDIT_ARGV)",
 })
 
+vim.api.nvim_create_user_command("DiffBanditInstallNative", function(opts)
+  local install_opts = { force = opts.bang }
+  for _, arg in ipairs(opts.fargs) do
+    if arg == "--source" then
+      install_opts.from_source = true
+    elseif arg:sub(1, 13) == "--source-dir=" then
+      install_opts.from_source = true
+      install_opts.source_dir = arg:sub(14)
+    elseif not arg:match("^%-") then
+      install_opts.version = arg
+    end
+  end
+  local res, err = diffbandit.install_native(install_opts)
+  if not res then
+    nvim.notify_error(
+      string.format("native install failed (%s); DiffBandit will continue using pure Lua", tostring(err)),
+      "DiffBanditInstallNative"
+    )
+    return
+  end
+  if res.skipped then
+    nvim.notify_info(
+      string.format("native core %s already installed (%s)", res.version, res.path),
+      "DiffBanditInstallNative"
+    )
+  else
+    nvim.notify_info(
+      string.format("installed native core %s (%s) -> %s", res.version, res.target, res.path),
+      "DiffBanditInstallNative"
+    )
+  end
+end, {
+  bang = true,
+  nargs = "*",
+  desc = "Download (or build with --source) the optional libdiffbandit_ffi native Rust core",
+})
+
+vim.api.nvim_create_user_command("DiffBanditNativeStatus", function()
+  local st = diffbandit.native_status()
+  if st.available then
+    nvim.notify_info(
+      string.format("backend: rust (ABI v%d) | %s", st.abi_version, tostring(st.path)),
+      "DiffBanditNativeStatus"
+    )
+  elseif st.disabled then
+    nvim.notify_info(
+      "backend: lua (native disabled via DIFFBANDIT_NATIVE=0 / g:diffbandit_native=false)",
+      "DiffBanditNativeStatus"
+    )
+  else
+    nvim.notify_info(
+      string.format(
+        "backend: lua (pure fallback; run :DiffBanditInstallNative for %s %s)",
+        st.default_version,
+        st.target or "this platform"
+      ),
+      "DiffBanditNativeStatus"
+    )
+  end
+end, {
+  desc = "Show whether DiffBandit is using the native Rust core or pure-Lua fallback",
+})
+
 local hunk_commands = {
   { "DiffBanditToggleStageHunk", "toggle_stage_hunk", "Toggle staged state for the current DiffBandit Git hunk" },
   { "DiffBanditStageHunk", "stage_hunk", "Stage the current DiffBandit Git hunk" },

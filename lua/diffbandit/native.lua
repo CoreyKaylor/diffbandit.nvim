@@ -7,9 +7,10 @@
 -- Discovery order:
 --   1. `vim.env.DIFFBANDIT_FFI_LIB` or `vim.g.diffbandit_ffi_lib`
 --   2. `<plugin_root>/lib/libdiffbandit_ffi.<ext>`
---   3. `<plugin_root>/target/release/libdiffbandit_ffi.<ext>`
---   4. `<plugin_root>/../diffbandit/target/release/libdiffbandit_ffi.<ext>` (sibling dev workspace)
---   5. System library path (`diffbandit_ffi`)
+--   3. `stdpath("data")/diffbandit/lib/libdiffbandit_ffi.<ext>`
+--   4. `<plugin_root>/target/release/libdiffbandit_ffi.<ext>`
+--   5. `<plugin_root>/../diffbandit/target/release/libdiffbandit_ffi.<ext>` (sibling dev workspace)
+--   6. System library path (`diffbandit_ffi`)
 --
 -- Set `vim.env.DIFFBANDIT_NATIVE = "0"` or `vim.g.diffbandit_native = false` to
 -- force the pure-Lua implementation.
@@ -920,6 +921,12 @@ local function candidate_paths()
   local root = plugin_root()
   if root then
     add(root .. "/lib/" .. fname)
+  end
+  local data_dir = vim.fn.stdpath("data")
+  if type(data_dir) == "string" and data_dir ~= "" then
+    add(data_dir .. "/diffbandit/lib/" .. fname)
+  end
+  if root then
     add(root .. "/target/release/" .. fname)
     add(vim.fn.fnamemodify(root .. "/../diffbandit/target/release/" .. fname, ":p"))
   end
@@ -990,6 +997,33 @@ function M.reset()
   cached_loaded = false
   cached_api = nil
   cached_path = nil
+end
+
+--- Download (or build with `{ from_source = true }`) and install `libdiffbandit_ffi`.
+function M.install(opts)
+  return require("diffbandit.native_install").install(opts)
+end
+
+--- Remove any managed `libdiffbandit_ffi` binary and fall back to pure Lua.
+function M.uninstall(opts)
+  return require("diffbandit.native_install").uninstall(opts)
+end
+
+--- Return structured status for the native FFI backend and installer defaults.
+function M.status()
+  local installer = require("diffbandit.native_install")
+  local target_info, target_err = installer.detect_target()
+  local available = M.available()
+  return {
+    backend = available and "rust" or "lua",
+    available = available,
+    disabled = disabled(),
+    path = cached_path,
+    abi_version = ABI_VERSION,
+    default_version = installer.DEFAULT_VERSION,
+    target = target_info and target_info.target or nil,
+    target_err = target_err,
+  }
 end
 
 return M

@@ -1,0 +1,48 @@
+name: Native Installer
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/native-install.yml"
+      - "lua/diffbandit/native.lua"
+      - "lua/diffbandit/native_install.lua"
+      - "lua/diffbandit/engine.lua"
+      - "plugin/diffbandit.lua"
+      - "tests/smoke/native_install.lua"
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/native-install.yml"
+      - "lua/diffbandit/native.lua"
+      - "lua/diffbandit/native_install.lua"
+      - "lua/diffbandit/engine.lua"
+      - "plugin/diffbandit.lua"
+      - "tests/smoke/native_install.lua"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-install:
+    name: Prebuilt FFI install (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Neovim
+        uses: rhysd/action-setup-vim@v1
+        with:
+          neovim: true
+          version: stable
+
+      - name: Run live native installer smoke test
+        run: nvim --headless -u NONE -i NONE -l tests/smoke/native_install.lua

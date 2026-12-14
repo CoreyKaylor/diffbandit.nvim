@@ -1769,6 +1769,22 @@ function M.launch(args, opts)
   return require("diffbandit.launcher").launch(args, opts)
 end
 
+-- Download (or build via `{ from_source = true }`) the optional prebuilt
+-- `libdiffbandit_ffi` native Rust core library.
+function M.install_native(opts)
+  return require("diffbandit.native").install(opts)
+end
+
+-- Remove any managed `libdiffbandit_ffi` binary and fall back to pure Lua.
+function M.uninstall_native(opts)
+  return require("diffbandit.native").uninstall(opts)
+end
+
+-- Return native backend status (`backend`, `available`, `path`, `abi_version`, `target`).
+function M.native_status()
+  return require("diffbandit.native").status()
+end
+
 function M.git_file(path, opts)
   opts = vim.tbl_extend("force", {}, opts or {}, {
     scope = "current",

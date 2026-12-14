@@ -120,6 +120,8 @@ With `lazy.nvim`:
 ```lua
 {
     "CoreyKaylor/diffbandit.nvim",
+    -- Optional: fetch the ~250 KB prebuilt Rust core (pure Lua works without this)
+    build = ":DiffBanditInstallNative",
     cmd = {
         "DiffBandit",
         "DiffBanditBuffers",
@@ -141,6 +143,8 @@ With `lazy.nvim`:
         "DiffBanditGitCheckout",
         "DiffBanditMerge",
         "DiffBanditLaunch",
+        "DiffBanditInstallNative",
+        "DiffBanditNativeStatus",
     },
     opts = {},
 }
@@ -1097,12 +1101,26 @@ the diff).
 
 When the companion native Rust library (`libdiffbandit_ffi` from
 [`diffbandit`](https://github.com/CoreyKaylor/diffbandit)) is installed or
-pointed to via `DIFFBANDIT_NATIVE_LIB`, `diffbandit.nvim` automatically uses it
+pointed to via `DIFFBANDIT_FFI_LIB`, `diffbandit.nvim` automatically uses it
 over LuaJIT FFI to accelerate line/word diffing, simple 3-way conflict
 resolution, Kitty ribbon & pixel minimap rasterization, and commit/fork DAG
-layout. Whenever the native library is absent (or `DIFFBANDIT_NATIVE=0` is
-set), every feature — including Kitty bezier ribbons, graphs, workspaces, and
-merges — falls back seamlessly to 100% pure Lua.
+layout.
+
+Install or inspect the optional prebuilt native library at any time:
+
+- `:DiffBanditInstallNative` — downloads the compact (`~180–275 KB`) prebuilt
+  `libdiffbandit_ffi` archive for your platform from GitHub Releases, verifies
+  its SHA-256 checksum and C ABI version, and installs it into `<plugin>/lib/`
+  (or `stdpath("data")/diffbandit/lib/` if the plugin directory is read-only).
+  Pass `!` to force reinstall, a tag name (e.g. `v0.1.0`), or `--source` to
+  compile from a local/sibling `diffbandit` checkout with `cargo`.
+- `:DiffBanditNativeStatus` — shows the active backend (`rust` or `lua`),
+  resolved library path, and ABI version.
+
+Whenever the native library is absent (or `DIFFBANDIT_NATIVE=0` /
+`vim.g.diffbandit_native = false` is set), every feature — including Kitty
+bezier ribbons, graphs, workspaces, and merges — falls back seamlessly to 100%
+pure Lua.
 
 ## Lua API
 
@@ -1142,6 +1160,9 @@ diffbandit.merge_files({ base = "B", left = "L", right = "R", output = "O" }) --
 diffbandit.commit_panel({})
 diffbandit.git_panel({})             -- working-tree changes, panel open on the first file
 diffbandit.launch({ "main...HEAD" }) -- what bin/diffbandit runs (git diff-style args)
+diffbandit.install_native({})        -- download (or `{ from_source = true }`) prebuilt libdiffbandit_ffi
+diffbandit.uninstall_native()        -- remove managed native lib and fall back to pure Lua
+diffbandit.native_status()           -- inspect active backend (`rust` / `lua`), path, and ABI version
 
 -- Predicates. `is_running()` is the current tab (2-way, merge, or folder).
 -- Tabpage ids and bufnrs are both integers, so overloads take a table:
