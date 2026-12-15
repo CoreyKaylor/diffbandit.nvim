@@ -11,7 +11,7 @@ trap 'tmux kill-session -t "$SESSION" 2>/dev/null || true' EXIT
 
 tmux new-session -d -s "$SESSION" -x 120 -y 48 -c "$ROOT"
 tmux send-keys -t "$SESSION" \
-  "TERM=screen-256color COLORTERM=truecolor nvim -u '$ROOT/tests/integration/init.lua' -c 'DiffBandit tests/files/left_mixed.txt tests/files/right_mixed.txt'" Enter
+  "TERM=screen-256color COLORTERM=truecolor nvim -u '$ROOT/tests/integration/init.lua' -c 'DiffBandit diff tests/files/left_mixed.txt tests/files/right_mixed.txt'" Enter
 
 # Poll until the diff is on screen and the frame stops changing.
 prev=""

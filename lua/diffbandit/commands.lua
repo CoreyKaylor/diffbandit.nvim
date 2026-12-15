@@ -50,7 +50,7 @@ local function format_range(opts)
   return string.format("%d,%d", opts.line1, opts.line2)
 end
 
-function M.warn_deprecated(key, old_display, new_display)
+function M.warn_deprecated(key, old_display, new_display, compact_new_display)
   if not warnings_enabled() then
     return false
   end
@@ -58,12 +58,32 @@ function M.warn_deprecated(key, old_display, new_display)
     return false
   end
   warned[key] = true
-  nvim.notify_warn(string.format(
-    ":%s is deprecated and will be removed in %s. Use :%s instead.",
-    old_display,
-    M.DEPRECATION_REMOVAL_VERSION,
-    new_display
-  ))
+  local function emit(target)
+    local msg = string.format(
+      ":%s is deprecated (removed in %s). Use :%s instead.",
+      old_display,
+      M.DEPRECATION_REMOVAL_VERSION,
+      target
+    )
+    -- In a real TUI with default cmdheight=1, a message wider than the screen
+    -- triggers a blocking "Press ENTER" prompt; fall back to the compact form.
+    if compact_new_display and #vim.api.nvim_list_uis() > 0 and (#msg + 14) >= vim.o.columns then
+      msg = string.format(
+        ":%s is deprecated (removed in %s). Use :%s instead.",
+        old_display,
+        M.DEPRECATION_REMOVAL_VERSION,
+        compact_new_display
+      )
+    end
+    nvim.notify_warn(msg)
+  end
+  if #vim.api.nvim_list_uis() > 0 then
+    vim.schedule(function()
+      emit(new_display)
+    end)
+  else
+    emit(new_display)
+  end
   return true
 end
 
@@ -841,7 +861,8 @@ function M.dispatch(opts)
     M.warn_deprecated(
       "DiffBandit <left> <right>",
       "DiffBandit <left> <right>",
-      string.format("DiffBandit diff %s %s", format_arg(args[1]), format_arg(args[2]))
+      string.format("DiffBandit diff %s %s", format_arg(args[1]), format_arg(args[2])),
+      "DiffBandit diff <left> <right>"
     )
     SUBCOMMANDS.diff.run(args, opts)
     return
@@ -878,7 +899,8 @@ function M.run_deprecated(old_name, target_tokens, opts, extra)
   end
   local new_display = range_prefix .. table.concat(new_parts, " ")
 
-  M.warn_deprecated(old_name, old_display, new_display)
+  local compact_display = range_prefix .. "DiffBandit " .. table.concat(target_tokens, " ")
+  M.warn_deprecated(old_name, old_display, new_display, compact_display)
 
   local forwarded_fargs = {}
   for _, tok in ipairs(target_tokens) do
