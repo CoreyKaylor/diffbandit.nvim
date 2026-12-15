@@ -1192,7 +1192,7 @@ function M.open(config, opts, callbacks)
     end
     local cid = commit.change_id or commit.short_hash or ""
     local confirm = vim.fn.confirm(
-      string.format("Abandon change %s (%s)?\n(Reversible anytime with u / :DiffBanditJjOps)", cid, commit.subject or ""),
+      string.format("Abandon change %s (%s)?\n(Reversible anytime with u / :DiffBandit ops)", cid, commit.subject or ""),
       "&Abandon\n&Cancel",
       2
     )

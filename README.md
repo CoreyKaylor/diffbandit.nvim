@@ -39,22 +39,22 @@ documents without distorting either one.
 - Read-only source panes keep filetype-driven syntax highlighting without
   showing source-side diagnostics.
 - Git queue navigation for changed files with `]f` and `[f`.
-- A Git log browser (`:DiffBanditGitLog`) with Kitty cubic-bezier commit graph
+- A Git log browser (`:DiffBandit log`) with Kitty cubic-bezier commit graph
   (and pure-Lua 4-way box-drawing DAG fallback), live `/` fuzzy filter, `--all`
   toggle (`a`), each commit's age, refs, and lines added/removed, detail pane,
   cherry-pick (`y`), revert (`v`), safe Soft/Mixed/Hard reset (`X`), and
   interactive rebase (`i`).
-- Full-width **Branches & Divergence** (`:DiffBanditGitBranches` / `B`) and
-  **Stashes** (`:DiffBanditGitStashes` / `S`, including `-u` untracked files)
+- Full-width **Branches & Divergence** (`:DiffBandit branches` / `B`) and
+  **Stashes** (`:DiffBandit stashes` / `S`, including `-u` untracked files)
   workspaces with embedded Bezier fork diagrams, fuzzy filtering, and clean
   single-workbench-tab switching (`C`/`L`/`B`/`S`/`O`).
-- **Visual Interactive Rebase Planner** (`:DiffBanditGitRebase`, `i` in Log,
+- **Visual Interactive Rebase Planner** (`:DiffBandit rebase`, `i` in Log,
   `r` in Branches): oldest-to-newest visual plan with `[pick  ]`/`[reword]`/
   `[squash]`/`[fixup ]`/`[drop  ]` pills, `╰─▲` fold connectors, inline
   commit-message editor, live `Before → After` preview, `--autostash` toggle,
   and a **Guided Conflict Recovery Banner** in the commit panel (`gc` Continue,
   `gs` Skip, `ga` Abort).
-- **Git Reflog Time Machine** (`:DiffBanditGitReflog` / `O`): visual timeline
+- **Git Reflog Time Machine** (`:DiffBandit reflog` / `O`): visual timeline
   with action badges, live `Delta vs current HEAD` inspector, `<CR>` diff
   recovery, non-destructive rescue branch (`b`), cherry-pick (`y`), and
   Soft/Mixed/Hard restore (`r`).
@@ -70,7 +70,7 @@ documents without distorting either one.
 - Native [Jujutsu (jj)](https://github.com/jj-vcs/jj) support: the same
   review, hunk staging (squash workflow into `@-`), commit panel, revset log
   (`:`) with change actions (`n`/`e`/`d`/`s`/`r`/`b`/`y`/`v`/`D`/`u`),
-  bookmarks workspace, **Operation Log Time Machine** (`:DiffBanditJjOps` / `O`),
+  bookmarks workspace, **Operation Log Time Machine** (`:DiffBandit ops` / `O`),
   and conflict resolution, plus `bin/diffbandit` as jj's merge and diff editor.
 - Optional native Rust core acceleration via [`diffbandit`](https://github.com/CoreyKaylor/diffbandit)
   (`libdiffbandit_ffi`) for diffing, word emphasis, simple merge resolution,
@@ -88,7 +88,7 @@ documents without distorting either one.
 ## Requirements
 
 - Neovim 0.10 or newer.
-- Git for `:DiffBanditGit`, `:DiffBanditGitCurrent`, hunk actions, and the
+- Git for `:DiffBandit git`, `:DiffBandit current`, hunk actions, and the
   commit panel.
 - tmux only for the optional real-terminal smoke test.
 - Nerd Fonts are optional.
@@ -121,31 +121,8 @@ With `lazy.nvim`:
 {
     "CoreyKaylor/diffbandit.nvim",
     -- Optional: fetch the ~250 KB prebuilt Rust core (pure Lua works without this)
-    build = ":DiffBanditInstallNative",
-    cmd = {
-        "DiffBandit",
-        "DiffBanditBuffers",
-        "DiffBanditFromDiff",
-        "DiffBanditOrig",
-        "DiffBanditFolderDiff",
-        "DiffBanditGit",
-        "DiffBanditGitCurrent",
-        "DiffBanditCommitPanel",
-        "DiffBanditGitMenu",
-        "DiffBanditGitLog",
-        "DiffBanditGitBranches",
-        "DiffBanditGitStashes",
-        "DiffBanditGitRebase",
-        "DiffBanditGitReflog",
-        "DiffBanditJjOps",
-        "DiffBanditGitCommit",
-        "DiffBanditGitCompare",
-        "DiffBanditGitCheckout",
-        "DiffBanditMerge",
-        "DiffBanditLaunch",
-        "DiffBanditInstallNative",
-        "DiffBanditNativeStatus",
-    },
+    build = ":DiffBandit native install",
+    cmd = { "DiffBandit", "DiffBanditLaunch" },
     opts = {},
 }
 ```
@@ -197,23 +174,29 @@ returns to the tree on `q`.
 
 ## Quick Start
 
+All commands live under `:DiffBandit <subcommand>` with full tab completion
+(run `:DiffBandit help` for a quick summary, or bare `:DiffBandit` to open the
+Git workflow menu). Legacy `:DiffBandit*` commands remain available as
+deprecated aliases that print their exact `:DiffBandit ...` replacement once
+per session (`deprecation_warnings = false` in `setup()` silences them).
+
 Compare two files:
 
 ```vim
-:DiffBandit path/to/left path/to/right
+:DiffBandit diff path/to/left path/to/right
 ```
 
 Compare two loaded buffers by buffer number:
 
 ```vim
-:DiffBanditBuffers 3 7
+:DiffBandit buffers 3 7
 ```
 
 Open an existing two-window Neovim diff (for example, from `nvim -d`,
 `:diffsplit`, or `:diffthis`):
 
 ```vim
-:DiffBanditFromDiff
+:DiffBandit from-diff
 ```
 
 DiffBandit opens a new tab with the original editable buffers, including
@@ -225,59 +208,59 @@ Compare the current buffer, unsaved edits included, with the file on disk
 whenever the buffer is written, so `:w` empties the diff:
 
 ```vim
-:DiffBanditOrig
+:DiffBandit orig
 ```
 
 Compare two folders recursively:
 
 ```vim
-:DiffBanditFolderDiff path/to/left-folder path/to/right-folder
+:DiffBandit folder path/to/left-folder path/to/right-folder
 ```
 
 Open the current repository's changed files:
 
 ```vim
-:DiffBanditGit
+:DiffBandit git
 ```
 
 Open the current file as a Git diff:
 
 ```vim
-:DiffBanditGitCurrent
+:DiffBandit current
 ```
 
 Toggle the Git commit panel:
 
 ```vim
-:DiffBanditCommitPanel
+:DiffBandit commit
 ```
 
 Open Git workflow helpers:
 
 ```vim
-:DiffBanditGitMenu
-:DiffBanditGitLog --all --max-count 50
-:DiffBanditGitBranches
-:DiffBanditGitStashes
-:DiffBanditGitRebase main
-:DiffBanditGitReflog
-:DiffBanditJjOps
-:DiffBanditGitCommit HEAD
-:DiffBanditGitCompare main feature
-:DiffBanditGitCheckout feature
+:DiffBandit menu
+:DiffBandit log --all --max-count 50
+:DiffBandit branches
+:DiffBandit stashes
+:DiffBandit rebase main
+:DiffBandit reflog
+:DiffBandit ops
+:DiffBandit show HEAD
+:DiffBandit compare main feature
+:DiffBandit checkout feature
 ```
 
 Resolve a Git conflict:
 
 ```vim
-:DiffBanditMerge path/to/conflicted-file
-:DiffBanditMerge                          " the current buffer's file
+:DiffBandit merge path/to/conflicted-file
+:DiffBandit merge                          " the current buffer's file
 ```
 
 Close the DiffBandit view in the current tab (same as `q`):
 
 ```vim
-:DiffBanditClose
+:DiffBandit close
 ```
 
 ## Editor Integration
@@ -296,19 +279,19 @@ completion remain focused on the editable target/result pane.
 
 ## Git Modes
 
-`:DiffBanditGit` accepts common diff scopes:
+`:DiffBandit git` accepts common diff scopes:
 
 ```vim
-:DiffBanditGit                 " all changes, including staged and unstaged
-:DiffBanditGit --staged        " staged changes only
-:DiffBanditGit --cached        " alias for --staged
-:DiffBanditGit --all           " staged and unstaged changes
-:DiffBanditGit --current       " current file scope
-:DiffBanditGit --base main     " compare against a base revision
-:DiffBanditGit --rev main..HEAD
-:DiffBanditGit --rev main...HEAD " against the merge base of main and HEAD
-:DiffBanditGit --no-untracked
-:DiffBanditGit -- -- pathspec
+:DiffBandit git                 " all changes, including staged and unstaged
+:DiffBandit git --staged        " staged changes only
+:DiffBandit git --cached        " alias for --staged
+:DiffBandit git --all           " staged and unstaged changes
+:DiffBandit git --current       " current file scope
+:DiffBandit git --base main     " compare against a base revision
+:DiffBandit git --rev main..HEAD
+:DiffBandit git --rev main...HEAD " against the merge base of main and HEAD
+:DiffBandit git --no-untracked
+:DiffBandit git -- -- pathspec
 ```
 
 By default, Git diffs use `all` mode and include untracked files.
@@ -318,18 +301,18 @@ By default, Git diffs use `all` mode and include untracked files.
 DiffBandit also exposes common review workflows:
 
 ```vim
-:DiffBanditGitMenu                 " choose common Git actions
-:DiffBanditGitLog                  " browse recent commits (Bezier DAG + fuzzy filter)
-:DiffBanditGitLog --all -- -- lua  " browse history scoped to a pathspec
-:DiffBanditGitBranches             " full-width Branches & Origin/Divergence workspace
-:DiffBanditGitStashes              " full-width Stashes workspace (tracked + untracked)
-:DiffBanditGitRebase [base]        " Visual Interactive Rebase Planner
-:DiffBanditGitReflog               " Git Reflog Time Machine (auto-routes to jj Ops in jj)
-:DiffBanditJjOps                   " Jujutsu Operation Log Time Machine
-:DiffBanditGitCommit HEAD          " review files changed by one commit
-:DiffBanditGitCompare main feature " compare branches or refs
-:DiffBanditGitCompare main feature --direct
-:DiffBanditGitCheckout feature
+:DiffBandit menu                 " choose common Git actions (same as bare :DiffBandit)
+:DiffBandit log                  " browse recent commits (Bezier DAG + fuzzy filter)
+:DiffBandit log --all -- -- lua  " browse history scoped to a pathspec
+:DiffBandit branches             " full-width Branches & Origin/Divergence workspace
+:DiffBandit stashes              " full-width Stashes workspace (tracked + untracked)
+:DiffBandit rebase [base]        " Visual Interactive Rebase Planner
+:DiffBandit reflog               " Git Reflog Time Machine (auto-routes to jj Ops in jj)
+:DiffBandit ops                  " Jujutsu Operation Log Time Machine
+:DiffBandit show HEAD            " review files changed by one commit
+:DiffBandit compare main feature " compare branches or refs
+:DiffBandit compare main feature --direct
+:DiffBandit checkout feature
 ```
 
 Commit and branch review views are read-only Git queues. They reuse normal file
@@ -337,7 +320,7 @@ and hunk navigation (`]f`/`[f`, `]c`/`[c`) but disable staging, discard, apply,
 and commit actions. Branch comparison defaults to a merge-base comparison; use
 `--direct` for an exact ref-to-ref comparison.
 
-The log (`:DiffBanditGitLog`) lists each commit's hash, age, author, lines
+The log (`:DiffBandit log`) lists each commit's hash, age, author, lines
 added and removed, refs (branches, tags, `HEAD`), and subject. The counts load
 in the background, so long logs show immediately. A detail pane beside the
 list shows the commit under the cursor: full hash, refs, author and committer,
@@ -346,7 +329,7 @@ toggles the pane (logs narrower than `git.log.details_min_columns` open
 without it), `<CR>` in the list reviews the commit, and `<CR>` on a file in
 the pane reviews the commit starting at that file. `R` refreshes.
 
-A commit review opened from the log (`:DiffBanditGitLog`, or "Show Current File
+A commit review opened from the log (`:DiffBandit log`, or "Show Current File
 History" in the menu) can walk the log without going back to it: `]r` opens the
 next (older) commit and `[r` the previous (newer) one, in place, staying on the
 same file when the commit touches it. The log's cursor follows along.
@@ -371,23 +354,23 @@ From the commit panel or any workspace tab, switch cleanly inside a single
 workbench tab using `C` (Changes panel), `L` (Log), `B` (Branches / Bookmarks),
 `S` (Stashes / jj Ops), and `O` (Reflog / Operation Log Time Machine):
 
-- **Branches & Divergence (`:DiffBanditGitBranches` / `B`)**: lists local and
+- **Branches & Divergence (`:DiffBandit branches` / `B`)**: lists local and
   remote branches with merge-base origin, ahead/behind divergence, an embedded
   Kitty cubic-bezier fork graph (with pure-Lua box-drawing fallback), and
   changed files. Supports `<CR>` compare diff, `<Space>` checkout, `n` new
   branch, `m` merge, `r` rebase (interactive planner or standard), `d`/`D`
   delete, `f`/`p`/`P` remote fetch/pull/push, and `/` fuzzy filter.
-- **Stashes (`:DiffBanditGitStashes` / `S`)**: lists stashes with metadata and
+- **Stashes (`:DiffBandit stashes` / `S`)**: lists stashes with metadata and
   both tracked and untracked (`-u`) changed files, `<CR>` diff preview, `a`
   apply, `p` pop, `d` drop, `n`/`Z` create stash, and `/` fuzzy filter.
-- **Visual Interactive Rebase Planner (`:DiffBanditGitRebase`, `i` in Log, `r`
+- **Visual Interactive Rebase Planner (`:DiffBandit rebase`, `i` in Log, `r`
   in Branches)**: edits the oldest-to-newest commit plan with `p` pick, `r`
   reword, `s` squash, `f` fixup, `d` drop, `e` inline commit-message editor,
   `J`/`K` reorder, `A` `--autostash` toggle, live `Before → After` Resulting
   History preview, and `x` confirm & execute. If a rebase, cherry-pick, or
   revert hits conflicts, the commit panel displays a **Guided Conflict Recovery
   Banner** with `gc` Continue, `gs` Skip, and `ga` Abort.
-- **Git Reflog Time Machine (`:DiffBanditGitReflog` / `O`)**: displays
+- **Git Reflog Time Machine (`:DiffBandit reflog` / `O`)**: displays
   `git reflog` with color-coded `[RESET   ]`/`[REBASE  ]`/`[AMEND   ]`/
   `[COMMIT  ]` pills and a live `Delta vs current HEAD` inspector. Press `<CR>`
   to diff `HEAD..HEAD@{N}`, `b` to create a non-destructive rescue branch, `y`
@@ -488,7 +471,7 @@ force Git in a colocated repo. Revisions accept any jj revset.
 | checkout | `jj new <rev>` (`e` in Log/Bookmarks runs `jj edit` and auto-opens 3-way merge on conflicts) |
 | log (`L`) | `:` custom revset (`all()`, `mutable()`, `conflicts()`, `trunk()..@`), `n` new/insert/merge, `e` edit, `d` describe, `s` squash, `r` rebase (`-b`/`-s`/`-r`), `b` set bookmark, `y` duplicate, `v` revert, `D` abandon, `u` `jj undo` |
 | bookmarks (`B`) | Local & remote bookmarks with divergence vs `trunk()` (falling back to local `main`/`master`), `<Space>` new, `e` edit, `m` move/set to `@`/`@-`, `M` merge `@ + bookmark`, `r` rebase, `t` track, `D` forget, `u` `jj undo` |
-| operation log (`:DiffBanditJjOps` / `O` / `S`) | Full `jj op log` + syntax-colored `jj op show` inspector, `/` filter, `<CR>`/`r` `jj op restore`, `u` `jj undo` |
+| operation log (`:DiffBandit ops` / `O` / `S`) | Full `jj op log` + syntax-colored `jj op show` inspector, `/` filter, `<CR>`/`r` `jj op restore`, `u` `jj undo` |
 
 This is the jj "squash workflow". The staging change is an undescribed,
 mutable `@-`, and `@` is your scratch space. If `@-` is a described commit (for
@@ -565,7 +548,7 @@ making multi-file Git review quick.
 Open a read-only recursive folder comparison with:
 
 ```vim
-:DiffBanditFolderDiff path/to/left path/to/right
+:DiffBandit folder path/to/left path/to/right
 ```
 
 DiffBandit scans both folder trees, aligns matching relative paths, and compares
@@ -606,8 +589,8 @@ selection restored.
 
 ## Commit Panel
 
-Open the panel with `:DiffBanditCommitPanel`, or press `C` from a Git diff
-opened by `:DiffBanditGit`.
+Open the panel with `:DiffBandit commit`, or press `C` from a Git diff
+opened by `:DiffBandit git`.
 
 The file open in the diff is marked with a bar and a highlighted row
 (`DiffBanditPanelCurrent`, `DiffBanditPanelCurrentMarker`) that follows `]f`/`[f`
@@ -630,7 +613,7 @@ and every other file switch, and focusing the panel puts the cursor on it.
 | `q` | Close the whole view (diff, merge resolver, or standalone panel) |
 
 `q` closes the view the same way from the panel and the diff panes, as does
-`:DiffBanditClose`. An unfinished commit message is kept: closing the view
+`:DiffBandit close`. An unfinished commit message is kept: closing the view
 saves it for the repository, and the next commit panel opened there restores
 it. Committing clears it.
 
@@ -1108,13 +1091,14 @@ layout.
 
 Install or inspect the optional prebuilt native library at any time:
 
-- `:DiffBanditInstallNative` — downloads the compact (`~180–275 KB`) prebuilt
+- `:DiffBandit native install` — downloads the compact (`~180–275 KB`) prebuilt
   `libdiffbandit_ffi` archive for your platform from GitHub Releases, verifies
   its SHA-256 checksum and C ABI version, and installs it into `<plugin>/lib/`
   (or `stdpath("data")/diffbandit/lib/` if the plugin directory is read-only).
-  Pass `!` to force reinstall, a tag name (e.g. `v0.1.0`), or `--source` to
-  compile from a local/sibling `diffbandit` checkout with `cargo`.
-- `:DiffBanditNativeStatus` — shows the active backend (`rust` or `lua`),
+  Pass `--force` (or `:DiffBandit! native install`) to force reinstall, a tag
+  name (e.g. `v0.1.0`), or `--source` to compile from a local/sibling
+  `diffbandit` checkout with `cargo`.
+- `:DiffBandit native status` — shows the active backend (`rust` or `lua`),
   resolved library path, and ABI version.
 
 Whenever the native library is absent (or `DIFFBANDIT_NATIVE=0` /

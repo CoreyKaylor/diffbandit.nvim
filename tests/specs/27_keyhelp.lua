@@ -100,7 +100,7 @@ do
   assert_eq(text:find("Next hunk", 1, true) ~= nil, true, "Diff help lists hunk navigation")
   assert_eq(text:find("Close this view", 1, true) ~= nil, true, "Diff help lists the close key")
   assert_eq(text:find("Header", 1, true) ~= nil, true, "Diff help explains the compact header fields")
-  assert_eq(text:find(":DiffBanditClose", 1, true) ~= nil, true, "Help points at the close command")
+  assert_eq(text:find(":DiffBandit close", 1, true) ~= nil, true, "Help points at the close command")
   keyhelp.close()
   assert_eq(keyhelp.is_open(), false, "The help window closes")
 

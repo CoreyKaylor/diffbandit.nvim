@@ -1538,7 +1538,7 @@ function M.jj_abandon(root, rev)
   if err then
     return false, err
   end
-  return true, string.format("Abandoned %s (use u / :DiffBanditJjOps to undo)", label)
+  return true, string.format("Abandoned %s (use u / :DiffBandit ops to undo)", label)
 end
 
 function M.jj_duplicate(root, rev, onto)

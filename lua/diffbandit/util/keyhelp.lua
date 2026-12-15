@@ -244,7 +244,7 @@ function M.open(buf, opts)
   end
 
   local footer = {
-    "Commands: :DiffBanditClose closes this view, :help diffbandit for everything.",
+    "Commands: :DiffBandit close closes this view, :DiffBandit help or :help diffbandit for everything.",
     "q or <Esc> closes this window.",
   }
   -- A note titled like a key section joins it (":w" under "Commit").

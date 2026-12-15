@@ -178,7 +178,7 @@ function M.open(config, opts, callbacks)
     return nil, root_err
   end
   if git.kind_for_path(root) == "jj" then
-    return nil, "use :DiffBanditJjOps for Jujutsu Operation Log"
+    return nil, "use :DiffBandit ops for Jujutsu Operation Log"
   end
   local entries, err = git.list_reflog(root, opts.limit or 250)
   if not entries then

@@ -1,6 +1,8 @@
 local M = {}
 
 local defaults = {
+  -- Warn once per session when invoking deprecated :DiffBandit* commands.
+  deprecation_warnings = true,
   diff = {
     ignore_whitespace = false,
   },
