@@ -35,7 +35,7 @@ Screenshot docs/demo/.frames/01-a-boot.png
 Show
 
 # --- open the diff -----------------------------------------------------------
-Type ":DiffBandit before.lua after.lua"
+Type ":DiffBandit diff before.lua after.lua"
 Sleep 700ms
 Enter
 Wait+Screen@20s /before\.lua/

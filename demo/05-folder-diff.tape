@@ -28,7 +28,7 @@ Sleep 1s
 Show
 
 # --- compare the two trees ---------------------------------------------------
-Type ":DiffBanditFolderDiff folder-left folder-right"
+Type ":DiffBandit folder folder-left folder-right"
 Sleep 700ms
 Enter
 # Comparison is async and fills statuses in progressively; let it settle.

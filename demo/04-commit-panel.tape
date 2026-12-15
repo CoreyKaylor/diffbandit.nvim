@@ -29,7 +29,7 @@ Sleep 1s
 Show
 
 # --- open the panel ----------------------------------------------------------
-Type ":DiffBanditCommitPanel"
+Type ":DiffBandit commit"
 Sleep 700ms
 Enter
 Wait+Screen@20s /router\.lua/

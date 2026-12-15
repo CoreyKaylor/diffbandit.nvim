@@ -10,7 +10,7 @@ return function(t)
   t.hold(500)
 
   -- --- open the conflicted file ----------------------------------------------
-  t.type(":DiffBanditMerge retry.lua")
+  t.type(":DiffBandit merge retry.lua")
   t.hold(700)
   t.keys("<CR>")
   t.wait(function()

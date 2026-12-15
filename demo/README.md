@@ -179,14 +179,15 @@ Output goes to `docs/demo/ghostty/<tape>.<mode>.gif`, stills to
   `t.problems(pred)`, or `t.screen_has(pattern)` (VHS `Wait+Screen`).
   Steps whose result lands asynchronously (debounced re-diff, git) pass a
   longer `{ settle = ms }`.
-- `keyframe` mode — one `screencapture -l` of the window per visible change,
-  taken once two consecutive captures match; durations come from the tape, so
-  output is the same every run and wait time never shows.
-  `t.burst(ms)` samples continuously for animations nvim drives itself.
+- `keyframe` mode — one capture of the window per visible change
+  (`screencapture -l` on macOS, `grim -g` on Linux/Hyprland), taken once two
+  consecutive captures match; durations come from the tape, so output is the
+  same every run and wait time never shows. `t.burst(ms)` samples continuously
+  for animations nvim drives itself.
 - `realtime` mode — `winrec.swift` films only that window with
-  ScreenCaptureKit while the tape runs live; near-duplicate frames
+  ScreenCaptureKit while the tape runs live (macOS only); near-duplicate frames
   (HEVC noise) are dropped at encode time.
 
-Needs macOS with a logged-in GUI session, Ghostty, `swiftc`, `ffmpeg`, and
-Screen Recording permission for the terminal running the script. It cannot run
-in CI.
+Needs either macOS (GUI session, Ghostty, `swiftc`, `ffmpeg`, Screen Recording
+permission) or Linux with Hyprland (`ghostty`, `hyprctl`, `grim`, `jq`,
+`ffmpeg`). It cannot run in CI.

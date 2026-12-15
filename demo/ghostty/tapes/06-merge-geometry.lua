@@ -18,7 +18,7 @@ return function(t)
   t.hold(500)
 
   -- --- open: every ribbon measured against base -------------------------------
-  t.type(":DiffBanditMerge queue.lua")
+  t.type(":DiffBandit merge queue.lua")
   t.hold(700)
   t.keys("<CR>")
   t.wait(function()

@@ -5,7 +5,7 @@
 return function(t)
   t.hide()
   t.keys(":set showtabline=0 laststatus=3 shortmess+=F<CR>")
-  t.keys(":DiffBandit before.lua after.lua<CR>")
+  t.keys(":DiffBandit diff before.lua after.lua<CR>")
   t.wait(t.kitty_ready(1), 20000, "kitty connector")
   t.wait(t.lsp_attached("lua_ls"), 30000, "lua_ls")
   t.sleep(1000)

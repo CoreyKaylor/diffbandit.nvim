@@ -10,7 +10,7 @@ return function(t)
   t.hold(500)
 
   -- --- compare the two trees ------------------------------------------------------
-  t.type(":DiffBanditFolderDiff folder-left folder-right")
+  t.type(":DiffBandit folder folder-left folder-right")
   t.hold(700)
   t.keys("<CR>")
   -- Comparison is async and fills statuses in progressively; let it finish

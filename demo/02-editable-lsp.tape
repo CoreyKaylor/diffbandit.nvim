@@ -26,7 +26,7 @@ Sleep 4s
 Type ":set showtabline=0 laststatus=3 shortmess+=F"
 Enter
 Sleep 1s
-Type ":DiffBandit before.lua after.lua"
+Type ":DiffBandit diff before.lua after.lua"
 Enter
 # The statusline renders "[lua_ls]" once the server attaches to the right pane.
 Wait+Screen@30s /lua_ls/

@@ -10,7 +10,7 @@ return function(t)
   t.hold(500)
 
   -- --- open the panel -----------------------------------------------------------
-  t.type(":DiffBanditCommitPanel")
+  t.type(":DiffBandit commit")
   t.hold(700)
   t.keys("<CR>")
   -- The panel opens with an empty preview; no connector until a file is chosen.

@@ -29,7 +29,7 @@ Sleep 1s
 Show
 
 # --- open the conflicted file ------------------------------------------------
-Type ":DiffBanditMerge retry.lua"
+Type ":DiffBandit merge retry.lua"
 Sleep 700ms
 Enter
 Wait+Screen@20s /merge result/

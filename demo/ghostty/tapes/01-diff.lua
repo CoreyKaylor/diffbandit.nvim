@@ -11,7 +11,7 @@ return function(t)
   t.still("01-a-boot")
 
   -- --- open the diff ---------------------------------------------------------
-  t.type(":DiffBandit before.lua after.lua")
+  t.type(":DiffBandit diff before.lua after.lua")
   t.hold(700)
   t.keys("<CR>")
   t.wait(t.kitty_ready(1), 20000, "kitty connector")
@@ -29,6 +29,12 @@ return function(t)
   t.hold(1800)
 
   -- --- scroll ONE pane: ribbons re-project while the other side holds still --
+  t.run(function()
+    local s = t.session()
+    if s and s.config and s.config.ui then
+      s.config.ui.scroll_lock = false
+    end
+  end)
   t.keys("<C-w>h")
   t.hold(900)
   t.still("01-d-left")

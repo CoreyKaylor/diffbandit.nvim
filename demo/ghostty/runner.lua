@@ -107,9 +107,22 @@ local shown = false
 local seq = 0
 
 local function capture(path)
-  local r = run({ "screencapture", "-x", "-o", "-l" .. winid, path })
+  local cmd
+  if env.DEMO_CAPTURE_BACKEND == "grim" then
+    cmd = { "grim" }
+    if env.DEMO_GRIM_SCALE and env.DEMO_GRIM_SCALE ~= "" then
+      cmd[#cmd + 1] = "-s"
+      cmd[#cmd + 1] = env.DEMO_GRIM_SCALE
+    end
+    cmd[#cmd + 1] = "-g"
+    cmd[#cmd + 1] = winid
+    cmd[#cmd + 1] = path
+  else
+    cmd = { "screencapture", "-x", "-o", "-l" .. winid, path }
+  end
+  local r = run(cmd)
   if r.code ~= 0 then
-    error("screencapture failed: " .. (r.stderr or ""))
+    error((cmd[1] or "capture") .. " failed: " .. (r.stderr or ""))
   end
   return read_file(path)
 end
