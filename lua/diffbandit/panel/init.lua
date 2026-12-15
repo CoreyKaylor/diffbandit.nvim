@@ -1573,6 +1573,7 @@ function M.show_key_help(session)
     notes = notes,
     order = { "General", "Files", "Staging and actions", "Commit" },
     help_key = config_mod.section(session.config, "navigation").help_key,
+    close_key = config_mod.close_key(session.config, (panel_config(session).keys or {}).close) or false,
   })
 end
 
@@ -1874,7 +1875,7 @@ function M.setup_keymaps(session)
 
   for _, spec in ipairs(specs) do
     local buf = buffers[spec.buf]
-    if buf and spec.lhs and spec.when ~= false then
+    if buf and spec.lhs and spec.lhs ~= "" and spec.when ~= false then
       vim.keymap.set("n", spec.lhs, spec.fn,
         keyhelp.opts(buf, spec.section, spec.desc, { buffer = buf, nowait = true, noremap = true, silent = true }))
     end

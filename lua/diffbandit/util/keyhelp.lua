@@ -5,6 +5,9 @@
 -- window lists the *live* mappings of the buffer it opens from, so remapped,
 -- disabled, or context-dependent keys always match what pressing them does.
 -- A per-buffer registry only adds the section each description belongs to.
+local config_mod = require("diffbandit.config")
+local state = require("diffbandit.state")
+
 local M = {}
 
 M.PREFIX = "DiffBandit: "
@@ -245,9 +248,16 @@ function M.open(buf, opts)
     return nil
   end
 
+  local close_key
+  if opts.close_key == nil then
+    close_key = config_mod.close_key(state.get_config())
+  elseif opts.close_key and opts.close_key ~= "" then
+    close_key = opts.close_key
+  end
+  local close_footer = close_key and (close_key .. " or <Esc> closes this window.") or "<Esc> closes this window."
   local footer = {
     "Commands: :DiffBandit close closes this view, :DiffBandit help or :help diffbandit for everything.",
-    "q or <Esc> closes this window.",
+    close_footer,
   }
   -- A note titled like a key section joins it (":w" under "Commit").
   local sections = M.sections(buf, opts.order)
@@ -303,8 +313,8 @@ function M.open(buf, opts)
   open_help = { win = win, buf = help_buf }
 
   local map_opts = { buffer = help_buf, nowait = true, noremap = true, silent = true }
-  for _, lhs in ipairs({ "q", "<Esc>", opts.help_key }) do
-    if lhs and lhs ~= "" then
+  for _, lhs in ipairs({ "<Esc>", close_key or "", opts.help_key or "" }) do
+    if lhs ~= "" then
       vim.keymap.set("n", lhs, close_help, map_opts)
     end
   end

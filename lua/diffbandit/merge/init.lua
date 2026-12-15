@@ -1328,6 +1328,7 @@ function Merge:show_key_help()
       },
     },
     help_key = config_mod.section(self.config, "navigation").help_key,
+    close_key = config_mod.close_key(self.config, config_mod.section(self.config, "merge", "keys").close) or false,
   })
 end
 

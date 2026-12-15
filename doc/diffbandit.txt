@@ -471,7 +471,10 @@ panel or the Git log dock, they always step from the active hunk.
   gzp           Show or hide the commit panel for a Git diff.
 
                                                         *diffbandit-q*
-  q             Close the diff session. Set by `navigation.close_key`;
+  q             Close the current DiffBandit view (diff, log, branches,
+                stashes, reflog, ops, rebase, PR browser, and popups; also
+                acts as the default for panel, folder, and merge views unless
+                their own `keys.close` is set). Set by `navigation.close_key`;
                 false disables it.
 
 At a file boundary, |diffbandit-]c| and |diffbandit-[c| first notify that the

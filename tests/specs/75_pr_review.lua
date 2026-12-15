@@ -320,6 +320,23 @@ echo '{}'
       review.force_closing = true
       session:close()
       browser:close()
+
+      -- 3i. PR browser respects navigation.close_key (e.g. <C-c>).
+      local pr_view_mod = require("diffbandit.pr.view")
+      local custom_cfg = require("diffbandit.config").apply({ navigation = { close_key = "<C-c>" } })
+      local cbrowser, cberr = pr_view_mod.open(custom_cfg, { root = dir, filter = "open" }, {})
+      assert(cbrowser, "custom close_key PR browser opened: " .. tostring(cberr))
+      local q_map, cc_map
+      vim.api.nvim_buf_call(cbrowser.list_buf, function()
+        local m1 = vim.fn.maparg("q", "n", false, true)
+        q_map = m1.buffer == 1 and m1 or nil
+        local m2 = vim.fn.maparg("<C-c>", "n", false, true)
+        cc_map = m2.buffer == 1 and m2 or nil
+      end)
+      assert_eq(q_map, nil, "PR browser frees q when close_key is <C-c>")
+      assert_eq(type(cc_map and cc_map.callback), "function", "PR browser binds custom close_key")
+      cc_map.callback()
+      assert_eq(cbrowser:is_open(), false, "PR browser custom close_key closes view")
     end)
 
     vim.env.DIFFBANDIT_GH_BIN = prev_gh

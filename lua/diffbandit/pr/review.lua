@@ -5,6 +5,7 @@
 -- EOL inline thread pills, locally staged comments/suggestions/replies, and
 -- floating modals (Composer, Thread Drawer, Inbox, Overview, CI Checks & Logs,
 -- Atomic Submit Review, and Unsent-Draft Exit Guard).
+local config_mod = require("diffbandit.config")
 local gh = require("diffbandit.pr.gh")
 local hex = require("diffbandit.util.hex")
 local nvim = require("diffbandit.util.nvim")
@@ -93,8 +94,16 @@ local function open_float(title, lines, marks, opts)
   end
 
   if not editable then
-    for _, lhs in ipairs({ "q", "<Esc>" }) do
-      vim.keymap.set("n", lhs, close, { buffer = buf, nowait = true, silent = true })
+    local close_lhs
+    if opts.close_key == nil then
+      close_lhs = "q"
+    elseif opts.close_key and opts.close_key ~= "" then
+      close_lhs = opts.close_key
+    end
+    for _, lhs in ipairs({ "<Esc>", close_lhs or "" }) do
+      if lhs ~= "" then
+        vim.keymap.set("n", lhs, close, { buffer = buf, nowait = true, silent = true })
+      end
     end
   end
   return buf, win, close
@@ -126,6 +135,10 @@ function M.new(root, details, opts)
     force_closing = false,
   }, PrReview)
   return self
+end
+
+function PrReview:close_key()
+  return config_mod.close_key(self.session and self.session.config or nil)
 end
 
 function PrReview:staged_count()
@@ -907,11 +920,13 @@ function PrReview:open_composer(kind, opts)
     initial_lines = { "" }
   end
 
+  local close_key = self:close_key()
+  local cancel_hint = close_key and (close_key .. " / Esc") or "Esc"
   local buf, win, close = open_float(title, initial_lines, nil, {
     editable = true,
     height = math.max(8, math.min(18, #initial_lines + 6)),
     filetype = "markdown",
-    footer = "Ctrl-s: save/stage · q / Esc (normal): cancel",
+    footer = "Ctrl-s: save/stage · " .. cancel_hint .. " (normal): cancel",
   })
 
   local function save()
@@ -944,7 +959,9 @@ function PrReview:open_composer(kind, opts)
   for _, mode in ipairs({ "n", "i" }) do
     vim.keymap.set(mode, "<C-s>", save, { buffer = buf, nowait = true, silent = true })
   end
-  vim.keymap.set("n", "q", close, { buffer = buf, nowait = true, silent = true })
+  if close_key then
+    vim.keymap.set("n", close_key, close, { buffer = buf, nowait = true, silent = true })
+  end
   vim.keymap.set("n", "<Esc>", close, { buffer = buf, nowait = true, silent = true })
 
   if kind == "suggestion" and vim.api.nvim_win_is_valid(win) then
@@ -1036,13 +1053,14 @@ function PrReview:open_thread_drawer()
   if #drafts > 0 or (primary_thread and #self:replies_for_thread(primary_thread.id) > 0) then
     footer_parts[#footer_parts + 1] = "d:delete draft"
   end
-  footer_parts[#footer_parts + 1] = "q:close"
+  local close_key = self:close_key()
+  footer_parts[#footer_parts + 1] = close_key and (close_key .. ":close") or "Esc:close"
 
   local buf, win, close = open_float(
     string.format("Thread Drawer · %s L%d", ctx.path, ctx.line),
     lines,
     marks,
-    { footer = table.concat(footer_parts, " · ") }
+    { footer = table.concat(footer_parts, " · "), close_key = close_key or false }
   )
 
   if primary_thread then
@@ -1155,11 +1173,17 @@ function PrReview:open_thread_inbox()
     end
   end
 
+  local close_key = self:close_key()
+  local close_hint = close_key and (close_key .. ":close") or "Esc:close"
   local buf, win, close = open_float(
     string.format("PR #%d Thread Inbox (%d)", self.details.number, #items),
     lines,
     marks,
-    { footer = "Enter:jump · r:resolve/unresolve · d:delete draft · H:toggle resolved · q:close", wrap = false }
+    {
+      footer = "Enter:jump · r:resolve/unresolve · d:delete draft · H:toggle resolved · " .. close_hint,
+      wrap = false,
+      close_key = close_key or false,
+    }
   )
 
   vim.keymap.set("n", "<CR>", function()
@@ -1291,11 +1315,13 @@ function PrReview:open_overview()
     end
   end
 
+  local close_key = self:close_key()
+  local close_hint = close_key and (close_key .. ":close") or "Esc:close"
   local buf, win, close = open_float(
     string.format("PR #%d Overview", d.number),
     lines,
     marks,
-    { footer = "c:add PR comment · gx:open in browser · q:close" }
+    { footer = "c:add PR comment · gx:open in browser · " .. close_hint, close_key = close_key or false }
   )
 
   vim.keymap.set("n", "c", function()
@@ -1349,11 +1375,13 @@ function PrReview:open_checks()
     end
   end
 
+  local close_key = self:close_key()
+  local close_hint = close_key and (close_key .. ":close") or "Esc:close"
   local buf, win, close = open_float(
     string.format("PR #%d CI Checks (%d)", self.details.number, #checks),
     lines,
     marks,
-    { footer = "Enter:view failed Actions log · q:close", wrap = false }
+    { footer = "Enter:view failed Actions log · " .. close_hint, wrap = false, close_key = close_key or false }
   )
 
   vim.keymap.set("n", "<CR>", function()
@@ -1378,6 +1406,7 @@ function PrReview:open_checks()
         lmarks[#lmarks + 1] = { idx - 1, 0, #l, "DiffBanditLogRemoved" }
       end
     end
+    local log_close_hint = close_key and (close_key .. " / Esc: close log") or "Esc: close log"
     local _, lwin = open_float(
       string.format("CI Failed Log · %s (run #%d)", c.name, c.run_id),
       log_lines,
@@ -1385,8 +1414,9 @@ function PrReview:open_checks()
       {
         width = math.max(72, math.floor(vim.o.columns * 0.85)),
         height = math.max(16, math.floor(vim.o.lines * 0.78)),
-        footer = "q / Esc: close log",
+        footer = log_close_hint,
         wrap = false,
+        close_key = close_key or false,
       }
     )
     if focus_line and focus_line > 1 and vim.api.nvim_win_is_valid(lwin) then
@@ -1431,11 +1461,13 @@ function PrReview:open_submit_modal()
     )
   end
 
+  local close_key = self:close_key()
+  local cancel_hint = close_key and (close_key .. " / Esc") or "Esc"
   local buf, win, close = open_float(build_title(), initial, nil, {
     editable = true,
     height = 12,
     filetype = "markdown",
-    footer = "Ctrl-s: submit atomically · Tab / 1-3 (normal): event · q / Esc (normal): cancel",
+    footer = "Ctrl-s: submit atomically · Tab / 1-3 (normal): event · " .. cancel_hint .. " (normal): cancel",
   })
 
   local function update_title()
@@ -1496,11 +1528,13 @@ function PrReview:open_submit_modal()
       update_title()
     end, { buffer = buf, nowait = true, silent = true })
   end
-  for _, lhs in ipairs({ "q", "<Esc>" }) do
-    vim.keymap.set("n", lhs, function()
-      save_body_state()
-      close()
-    end, { buffer = buf, nowait = true, silent = true })
+  for _, lhs in ipairs({ "<Esc>", close_key or "" }) do
+    if lhs ~= "" then
+      vim.keymap.set("n", lhs, function()
+        save_body_state()
+        close()
+      end, { buffer = buf, nowait = true, silent = true })
+    end
   end
 
   return buf, win

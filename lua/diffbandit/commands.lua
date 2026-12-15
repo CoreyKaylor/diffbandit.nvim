@@ -1,5 +1,6 @@
 -- Unified :DiffBandit command dispatcher, tab completion, help popup, and
 -- deprecation shim for legacy :DiffBandit* commands.
+local config_mod = require("diffbandit.config")
 local nvim = require("diffbandit.util.nvim")
 local state = require("diffbandit.state")
 
@@ -436,9 +437,11 @@ local function build_help_lines()
       marks[#marks + 1] = { row = row_idx, col = 3 + #lhs + #pad, end_col = #line, hl = "DiffBanditStatus" }
     end
   end
+  local close_key = config_mod.close_key(state.get_config())
+  local close_tip = close_key and (close_key .. " or <Esc>") or "<Esc>"
   add("")
-  add(" Tip: q or <Esc> closes this window. Full docs: :help diffbandit-commands", "DiffBanditMutedText")
-  return lines, marks
+  add(" Tip: " .. close_tip .. " closes this window. Full docs: :help diffbandit-commands", "DiffBanditMutedText")
+  return lines, marks, close_key
 end
 
 function M.show_help()
@@ -450,7 +453,7 @@ function M.show_help()
     require("diffbandit.highlights").apply(state.get_config())
     state.highlights_ready = true
   end
-  local lines, marks = build_help_lines()
+  local lines, marks, close_key = build_help_lines()
   local width = 0
   for _, line in ipairs(lines) do
     width = math.max(width, vim.fn.strdisplaywidth(line))
@@ -487,8 +490,10 @@ function M.show_help()
   open_help = { win = win, buf = buf }
 
   local map_opts = { buffer = buf, nowait = true, noremap = true, silent = true }
-  for _, lhs in ipairs({ "q", "<Esc>" }) do
-    vim.keymap.set("n", lhs, close_help, map_opts)
+  for _, lhs in ipairs({ "<Esc>", close_key or "" }) do
+    if lhs ~= "" then
+      vim.keymap.set("n", lhs, close_help, map_opts)
+    end
   end
   vim.api.nvim_create_autocmd({ "WinLeave", "BufLeave" }, {
     buffer = buf,

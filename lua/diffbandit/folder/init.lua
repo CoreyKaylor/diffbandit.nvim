@@ -1190,10 +1190,11 @@ function Folder:setup_keymaps()
     end
   end
   local function maps(buf)
+    local close_lhs = key("close", config_mod.close_key(self.config) or false)
     map(buf, help_key, function()
-      keyhelp.open(buf, { title = "Folder diff", order = { "General", "Folder" }, help_key = help_key })
+      keyhelp.open(buf, { title = "Folder diff", order = { "General", "Folder" }, help_key = help_key, close_key = close_lhs or false })
     end, "General", "Show this key help")
-    map(buf, key("close", "q"), function()
+    map(buf, close_lhs, function()
       self:close()
     end, "General", "Close this view")
     map(buf, key("open", "<CR>"), function()

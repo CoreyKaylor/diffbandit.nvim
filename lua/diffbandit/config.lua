@@ -135,6 +135,10 @@ local defaults = {
       bottom = "]d",
     },
     snap_key = "]s",
+    -- Close key shared across DiffBandit views (diff, log, branches, stashes,
+    -- reflog, ops, rebase, PR browser, and popups) and default for panel,
+    -- folder, and merge views unless overridden via their own `keys.close`.
+    -- Set to false or "" to disable.
     close_key = "q",
     help_key = "g?",
     -- Open the file in a new tab: from the diff at the cursor line, from the
@@ -349,11 +353,41 @@ function M.section(cfg, ...)
   return node or {}
 end
 
+-- Resolve a view's close key. An explicit view-level override wins (including
+-- `false` or `""` to leave it unmapped); otherwise fall back to
+-- `navigation.close_key` (defaulting to "q" only when cfg omits navigation).
+function M.close_key(cfg, override)
+  if override ~= nil then
+    return (override and override ~= "") and override or nil
+  end
+  local nav = M.section(cfg, "navigation")
+  if nav.close_key == nil then
+    return defaults.navigation.close_key
+  end
+  return (nav.close_key and nav.close_key ~= "") and nav.close_key or nil
+end
+
 function M.apply(user)
   if not user then
     return M.defaults()
   end
-  return vim.tbl_deep_extend("force", M.defaults(), user)
+  local merged = vim.tbl_deep_extend("force", M.defaults(), user)
+  -- When the caller customizes `navigation.close_key`, propagate it to
+  -- per-view `keys.close` defaults unless the caller explicitly set one.
+  local user_nav = type(user.navigation) == "table" and user.navigation or nil
+  if user_nav and user_nav.close_key ~= nil then
+    local close_key = user_nav.close_key
+    if M.section(user, "git", "panel", "keys").close == nil then
+      merged.git.panel.keys.close = close_key
+    end
+    if M.section(user, "folder", "keys").close == nil then
+      merged.folder.keys.close = close_key
+    end
+    if M.section(user, "merge", "keys").close == nil then
+      merged.merge.keys.close = close_key
+    end
+  end
+  return merged
 end
 
 return M

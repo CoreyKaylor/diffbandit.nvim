@@ -149,7 +149,7 @@ local function first_active_index(plan)
 end
 
 -- Open a friendly floating multi-line commit message editor.
-local function open_message_editor(title, initial_message, on_save)
+local function open_message_editor(title, initial_message, on_save, close_key)
   local buf = nvim.make_buffer(nil, nil, { buftype = "acwrite", bufhidden = "wipe", modifiable = true })
   pcall(vim.api.nvim_buf_set_name, buf, "diffbandit-rebase-message-" .. tostring(buf))
   local lines = vim.split((initial_message or ""):gsub("%s+$", ""), "\n", { plain = true })
@@ -164,6 +164,7 @@ local function open_message_editor(title, initial_message, on_save)
   local height = math.min(18, math.max(8, #lines + 4))
   local row = math.max(1, math.floor((vim.o.lines - height) / 2) - 1)
   local col = math.max(0, math.floor((vim.o.columns - width) / 2))
+  local cancel_hint = close_key and (close_key .. " / <Esc>") or "<Esc>"
 
   local win = vim.api.nvim_open_win(buf, true, {
     relative = "editor",
@@ -175,7 +176,7 @@ local function open_message_editor(title, initial_message, on_save)
     border = "rounded",
     title = " " .. title .. " ",
     title_pos = "center",
-    footer = " :w or <C-s> save  ·  q / <Esc> cancel ",
+    footer = " :w or <C-s> save  ·  " .. cancel_hint .. " cancel ",
     footer_pos = "center",
   })
   nvim.set_window_options(win, {
@@ -218,7 +219,9 @@ local function open_message_editor(title, initial_message, on_save)
     vim.cmd("stopinsert")
     save_and_close()
   end, map_opts)
-  vim.keymap.set("n", "q", close_editor, map_opts)
+  if close_key then
+    vim.keymap.set("n", close_key, close_editor, map_opts)
+  end
   vim.keymap.set("n", "<Esc>", close_editor, map_opts)
 end
 
@@ -402,16 +405,21 @@ function M.open(config, opts, callbacks)
 
     -- Row 2: Friendly one-line action legend
     local legend = line_builder()
-    for _, item in ipairs({
+    local legend_items = {
       { "p", " pick  " },
       { "r", " reword  " },
       { "s", " squash  " },
       { "f", " fixup  " },
       { "d", " drop  " },
       { "J/K", " move  " },
-      { "x", " execute  " },
-      { "q", " cancel" },
-    }) do
+      { "x", " execute" },
+    }
+    local legend_close = config_mod.close_key(view.config)
+    if legend_close then
+      legend_items[#legend_items][2] = " execute  "
+      legend_items[#legend_items + 1] = { legend_close, " cancel" }
+    end
+    for _, item in ipairs(legend_items) do
       legend.add(item[1], "DiffBanditGraphHead")
       legend.add(item[2], "DiffBanditMutedText")
     end
@@ -838,7 +846,7 @@ function M.open(config, opts, callbacks)
         item.action = "reword"
       end
       rerender()
-    end)
+    end, config_mod.close_key(config))
   end
 
   local function open_commit_diff(preferred_path)
@@ -915,14 +923,17 @@ function M.open(config, opts, callbacks)
     return keyhelp.opts(buf, section, desc, vim.tbl_extend("force", base_opts, { buffer = buf }))
   end
   local help_key = config_mod.section(config, "navigation").help_key
+  local close_key = config_mod.close_key(config)
 
   local function map_common(buf, title)
     if help_key then
       vim.keymap.set("n", help_key, function()
-        keyhelp.open(buf, { title = title, help_key = help_key })
+        keyhelp.open(buf, { title = title, help_key = help_key, close_key = close_key or false })
       end, map_opts(buf, "General", "Show this key help"))
     end
-    vim.keymap.set("n", "q", function() close_view() end, map_opts(buf, "General", "Cancel and close Rebase Planner"))
+    if close_key then
+      vim.keymap.set("n", close_key, function() close_view() end, map_opts(buf, "General", "Cancel and close Rebase Planner"))
+    end
     vim.keymap.set("n", "<Tab>", switch_focus, map_opts(buf, "General", "Switch focus between plan and preview/inspector"))
     vim.keymap.set("n", "x", function() view.execute() end, map_opts(buf, "Rebase", "Execute interactive rebase plan"))
     vim.keymap.set("n", "A", function()

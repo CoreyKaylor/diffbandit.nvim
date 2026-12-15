@@ -547,7 +547,7 @@ Inside a diff view:
 | `g>` | Editable diffs: apply the left side to every other hunk, keeping only the one under the cursor (`jj squash -i`, `jj split`) |
 | `g<` | Editable left side: apply the right side to every other hunk |
 | `u` | Undo the last DiffBandit hunk action |
-| `q` | Close the diff session (`navigation.close_key`) |
+| `q` | Close the current DiffBandit view (`navigation.close_key`) |
 | `g?` | Show the keys of the current window (`navigation.help_key`) |
 
 At a file boundary, `]c` and `[c` first notify that the next press will move to
@@ -757,6 +757,8 @@ require("diffbandit").setup({
       bottom = "]d",
     },
     snap_key = "]s",
+    -- Close key shared across views (diff, log, branches, stashes, reflog,
+    -- ops, rebase, PR browser, popups) and default for panel/folder/merge.
     close_key = "q",
     help_key = "g?",
     open_file_key = "gf",

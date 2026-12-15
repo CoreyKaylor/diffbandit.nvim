@@ -169,13 +169,18 @@ end
 -- Remapping or disabling keys frees <Space>: the amend toggle doesn't move
 -- into the panel file list, and false disables a folder key.
 do
-  local function map_desc(buf, lhs)
-    local desc
+  local function map_info(buf, lhs)
+    local info
     vim.api.nvim_buf_call(buf, function()
       local map = vim.fn.maparg(lhs, "n", false, true)
-      desc = map.buffer == 1 and map.desc or nil
+      info = map.buffer == 1 and map or nil
     end)
-    return desc
+    return info
+  end
+
+  local function map_desc(buf, lhs)
+    local info = map_info(buf, lhs)
+    return info and info.desc or nil
   end
   local function start_panel(keys)
     local cfg = config_mod.apply({ git = { panel = { keys = keys } } })
@@ -260,4 +265,160 @@ do
   keyhelp.close()
   pcall(vim.api.nvim_set_option_value, "modified", false, { buf = session.result_buf })
   session:close()
+end
+
+-- Issue #52: navigation.close_key configures the close key across log,
+-- branches, stashes, reflog, ops, rebase, keyhelp, and propagates to
+-- panel/folder/merge defaults unless explicitly overridden.
+do
+  local log_view = require("diffbandit.util.log_view")
+  local branches_view = require("diffbandit.util.branches_view")
+  local stashes_view = require("diffbandit.util.stashes_view")
+  local reflog_view = require("diffbandit.util.reflog_view")
+  local ops_view = require("diffbandit.util.ops_view")
+  local rebase_view = require("diffbandit.util.rebase_view")
+  local vcs = require("diffbandit.vcs")
+
+  -- Config helper and propagation checks.
+  local custom_cfg = config_mod.apply({ navigation = { close_key = "<C-c>" } })
+  assert_eq(config_mod.close_key(custom_cfg), "<C-c>", "close_key helper returns navigation.close_key")
+  assert_eq(custom_cfg.git.panel.keys.close, "<C-c>", "panel.keys.close inherits navigation.close_key")
+  assert_eq(custom_cfg.folder.keys.close, "<C-c>", "folder.keys.close inherits navigation.close_key")
+  assert_eq(custom_cfg.merge.keys.close, "<C-c>", "merge.keys.close inherits navigation.close_key")
+
+  local overridden_cfg = config_mod.apply({
+    navigation = { close_key = "<C-c>" },
+    git = { panel = { keys = { close = "Q" } }, log = { keys = { close = "X" } } },
+    folder = { keys = { close = false } },
+    merge = { keys = { close = "q" } },
+  })
+  assert_eq(overridden_cfg.git.panel.keys.close, "Q", "explicit panel.keys.close overrides navigation.close_key")
+  assert_eq(overridden_cfg.folder.keys.close, false, "explicit folder.keys.close = false wins")
+  assert_eq(overridden_cfg.merge.keys.close, "q", "explicit merge.keys.close wins")
+  assert_eq(config_mod.close_key(overridden_cfg, overridden_cfg.git.log.keys.close), "X",
+    "per-view close override wins over navigation.close_key")
+
+  local disabled_cfg = config_mod.apply({ navigation = { close_key = false } })
+  assert_eq(config_mod.close_key(disabled_cfg), nil, "navigation.close_key = false disables close key")
+  assert_eq(disabled_cfg.git.panel.keys.close, false, "panel inherits disabled close_key")
+
+  -- Prepare a small git repo with two commits and one stash.
+  local repo = make_git_repo()
+  local function git_run(...)
+    local res = vim.system({ "git", "-C", repo, ... }, { text = true }):wait()
+    if res.code ~= 0 then
+      error("git failed: " .. tostring(res.stderr))
+    end
+    return vim.trim(res.stdout or "")
+  end
+  write_repo_file(repo, "f.txt", { "one" })
+  git_run("add", "f.txt")
+  git_run("commit", "-m", "initial")
+  local base_sha = git_run("rev-parse", "HEAD")
+  write_repo_file(repo, "f.txt", { "two" })
+  git_run("add", "f.txt")
+  git_run("commit", "-m", "second")
+  write_repo_file(repo, "f.txt", { "wip" })
+  git_run("stash", "push", "-m", "wip-stash")
+
+  local function map_info(buf, lhs)
+    local info
+    vim.api.nvim_buf_call(buf, function()
+      local map = vim.fn.maparg(lhs, "n", false, true)
+      info = map.buffer == 1 and map or nil
+    end)
+    return info
+  end
+
+  local function map_desc(buf, lhs)
+    local info = map_info(buf, lhs)
+    return info and info.desc or nil
+  end
+
+  local function assert_close_remapped(buf, expected_lhs, label)
+    assert_eq(map_desc(buf, "q"), nil, label .. ": default q is not mapped when close_key is customized")
+    local desc = map_desc(buf, expected_lhs)
+    assert_eq(desc ~= nil and desc:lower():find("close", 1, true) ~= nil, true,
+      label .. ": " .. expected_lhs .. " is mapped to close (" .. tostring(desc) .. ")")
+  end
+
+  -- 1. log_view respects navigation.close_key and git.log.keys.close
+  local lview = assert(log_view.open(custom_cfg, { root = repo, tab = true }))
+  assert_close_remapped(lview.buf, "<C-c>", "log_view list")
+  if lview.details_buf and vim.api.nvim_buf_is_valid(lview.details_buf) then
+    assert_close_remapped(lview.details_buf, "<C-c>", "log_view details")
+  end
+  -- keyhelp opened from log_view also uses <C-c> instead of q
+  buffer_keymap_callback(lview.buf, "n", "g?")()
+  assert_eq(keyhelp.is_open(), true, "log_view keyhelp opens")
+  local hbuf = vim.api.nvim_get_current_buf()
+  assert_eq(map_info(hbuf, "q"), nil, "keyhelp does not bind q when close_key is <C-c>")
+  local kh_close = map_info(hbuf, "<C-c>")
+  assert_eq(type(kh_close and kh_close.callback), "function", "keyhelp binds configured close_key")
+  kh_close.callback()
+  assert_eq(keyhelp.is_open(), false, "configured close_key closes keyhelp window")
+  lview.close_home()
+
+  local lview_disabled = assert(log_view.open(disabled_cfg, { root = repo, tab = true }))
+  assert_eq(map_desc(lview_disabled.buf, "q"), nil, "log_view with close_key=false leaves q unmapped")
+  lview_disabled.close_home()
+
+  -- 2. branches_view respects navigation.close_key
+  local bview = assert(branches_view.open(custom_cfg, { root = repo }))
+  assert_close_remapped(bview.buf, "<C-c>", "branches_view list")
+  if bview.details_buf and vim.api.nvim_buf_is_valid(bview.details_buf) then
+    assert_close_remapped(bview.details_buf, "<C-c>", "branches_view details")
+  end
+  bview.close()
+
+  -- 3. stashes_view respects navigation.close_key
+  local sview = assert(stashes_view.open(custom_cfg, { root = repo }))
+  assert_close_remapped(sview.buf, "<C-c>", "stashes_view list")
+  if sview.details_buf and vim.api.nvim_buf_is_valid(sview.details_buf) then
+    assert_close_remapped(sview.details_buf, "<C-c>", "stashes_view details")
+  end
+  sview.close()
+
+  -- 4. reflog_view respects navigation.close_key
+  local rview = assert(reflog_view.open(custom_cfg, { root = repo }))
+  assert_close_remapped(rview.list_buf, "<C-c>", "reflog_view list")
+  if rview.details_buf and vim.api.nvim_buf_is_valid(rview.details_buf) then
+    assert_close_remapped(rview.details_buf, "<C-c>", "reflog_view details")
+  end
+  rview:close()
+
+  -- 5. rebase_view respects navigation.close_key (including legend)
+  local rbview = assert(rebase_view.open(custom_cfg, { root = repo, base = base_sha }))
+  assert_close_remapped(rbview.buf, "<C-c>", "rebase_view plan")
+  if rbview.details_buf and vim.api.nvim_buf_is_valid(rbview.details_buf) then
+    assert_close_remapped(rbview.details_buf, "<C-c>", "rebase_view details")
+  end
+  local legend_line = table.concat(vim.api.nvim_buf_get_lines(rbview.buf, 0, 5, false), "\n")
+  assert_eq(legend_line:find("<C-c> cancel", 1, true) ~= nil, true, "rebase_view legend reflects custom close_key")
+  rbview.close()
+
+  -- 6. ops_view respects navigation.close_key (stub vcs so test runs even without jj)
+  local orig_root, orig_kind, orig_list_ops, orig_op_show =
+    vcs.root, vcs.kind_for_path, vcs.list_ops, vcs.op_show
+  local ops_ok, ops_err = pcall(function()
+    vcs.root = function() return repo end
+    vcs.kind_for_path = function() return "jj" end
+    vcs.list_ops = function()
+      return {
+        { id = "abcdef123456", short_id = "abcdef12", user = "tester", timestamp = "now", description = "snapshot", current = true },
+      }
+    end
+    vcs.op_show = function() return { "op details" } end
+    local oview = assert(ops_view.open(custom_cfg, { root = repo }))
+    assert_close_remapped(oview.list_buf, "<C-c>", "ops_view list")
+    if oview.details_buf and vim.api.nvim_buf_is_valid(oview.details_buf) then
+      assert_close_remapped(oview.details_buf, "<C-c>", "ops_view details")
+    end
+    oview:close()
+  end)
+  vcs.root, vcs.kind_for_path, vcs.list_ops, vcs.op_show =
+    orig_root, orig_kind, orig_list_ops, orig_op_show
+  if not ops_ok then
+    error(ops_err)
+  end
 end

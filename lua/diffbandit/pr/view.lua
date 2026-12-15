@@ -632,8 +632,9 @@ function M.open(config, opts, callbacks)
   end
 
   local help_key = config_mod.section(config, "navigation").help_key or "g?"
+  local close_key = config_mod.close_key(config)
   local function show_help()
-    keyhelp.show(vim.api.nvim_get_current_buf(), { title = "Pull Requests", help_key = help_key })
+    keyhelp.open(vim.api.nvim_get_current_buf(), { title = "Pull Requests", help_key = help_key, close_key = close_key or false })
   end
 
   local function map(buf, lhs, fn, section, desc)
@@ -648,7 +649,7 @@ function M.open(config, opts, callbacks)
   end
 
   for _, buf in ipairs({ list_buf, preview_buf }) do
-    map(buf, "q", close_view, "General", "Close PR browser")
+    map(buf, close_key, close_view, "General", "Close PR browser")
     map(buf, help_key, show_help, "General", "Show key help")
     map(buf, "R", function() reload(true) end, "PRs", "Reload PR list and details")
     map(buf, "f", function() switch_filter(1) end, "PRs", "Next PR filter tab")

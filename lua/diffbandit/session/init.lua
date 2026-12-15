@@ -998,6 +998,7 @@ function Session:show_key_help()
     title = "Diff",
     notes = self:key_help_notes(),
     help_key = (self.config.navigation or {}).help_key,
+    close_key = config_mod.close_key(self.config) or false,
   })
 end
 

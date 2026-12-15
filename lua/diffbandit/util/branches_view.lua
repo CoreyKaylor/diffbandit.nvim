@@ -1237,14 +1237,17 @@ function M.open(config, opts, callbacks)
     return keyhelp.opts(buf, section, desc, vim.tbl_extend("force", base_opts, { buffer = buf }))
   end
   local help_key = config_mod.section(config, "navigation").help_key
+  local close_key = config_mod.close_key(config)
 
   local function map_common(buf, title)
     if help_key then
       vim.keymap.set("n", help_key, function()
-        keyhelp.open(buf, { title = title, help_key = help_key })
+        keyhelp.open(buf, { title = title, help_key = help_key, close_key = close_key or false })
       end, map_opts(buf, "General", "Show this key help"))
     end
-    vim.keymap.set("n", "q", close_view, map_opts(buf, "General", "Close Branches workspace"))
+    if close_key then
+      vim.keymap.set("n", close_key, close_view, map_opts(buf, "General", "Close Branches workspace"))
+    end
     vim.keymap.set("n", "<Tab>", switch_focus, map_opts(buf, "General", "Switch focus between branches and inspector"))
     vim.keymap.set("n", "R", function() view.reload() end, map_opts(buf, "Branches", "Refresh branches and divergence"))
     vim.keymap.set("n", "/", prompt_filter, map_opts(buf, "Branches", "Filter branches"))

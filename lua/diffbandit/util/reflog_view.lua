@@ -523,6 +523,7 @@ function M.open(config, opts, callbacks)
   end
 
   local help_key = config_mod.section(config, "navigation").help_key
+  local close_key = config_mod.close_key(config)
   local base_opts = { nowait = true, noremap = true, silent = true }
   local function map_opts(buf, group, desc)
     return keyhelp.opts(buf, group, desc, vim.tbl_extend("force", base_opts, { buffer = buf }))
@@ -531,10 +532,12 @@ function M.open(config, opts, callbacks)
   local function map_common(buf, title)
     if help_key then
       vim.keymap.set("n", help_key, function()
-        keyhelp.open(buf, { title = title, help_key = help_key })
+        keyhelp.open(buf, { title = title, help_key = help_key, close_key = close_key or false })
       end, map_opts(buf, "General", "Show key help"))
     end
-    vim.keymap.set("n", "q", function() view:close() end, map_opts(buf, "General", "Close Reflog Time Machine"))
+    if close_key then
+      vim.keymap.set("n", close_key, function() view:close() end, map_opts(buf, "General", "Close Reflog Time Machine"))
+    end
     vim.keymap.set("n", "R", function() view.reload() end, map_opts(buf, "Reflog", "Refresh reflog"))
     vim.keymap.set("n", "/", prompt_filter, map_opts(buf, "Reflog", "Filter reflog timeline"))
     vim.keymap.set("n", "<Esc>", function()

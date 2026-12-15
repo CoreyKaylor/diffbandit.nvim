@@ -881,6 +881,7 @@ function M.open(config, opts, callbacks)
     return keyhelp.opts(buf, section, desc, vim.tbl_extend("force", base_opts, { buffer = buf }))
   end
   local help_key = config_mod.section(config, "navigation").help_key
+  local close_key = config_mod.close_key(config, keys.close)
 
   -- Close the home pane (where the log was opened), leaving any docks.
   function browser.close_home(close_opts)
@@ -1396,10 +1397,12 @@ function M.open(config, opts, callbacks)
   local function map_common(buf, title)
     if help_key then
       vim.keymap.set("n", help_key, function()
-        keyhelp.open(buf, { title = title, help_key = help_key })
+        keyhelp.open(buf, { title = title, help_key = help_key, close_key = close_key or false })
       end, map_opts(buf, "General", "Show this key help"))
     end
-    vim.keymap.set("n", "q", close_log, map_opts(buf, "General", "Close the log (in a review's dock: close the review)"))
+    if close_key then
+      vim.keymap.set("n", close_key, close_log, map_opts(buf, "General", "Close the log (in a review's dock: close the review)"))
+    end
     if keys.toggle_details then
       vim.keymap.set("n", keys.toggle_details, function()
         toggle_details(browser)
