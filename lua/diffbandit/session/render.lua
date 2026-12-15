@@ -367,7 +367,9 @@ local function build_render_context(self)
   else
     -- Project first, then mint the deadline — projection is one of the two
     -- most expensive stages and must not debit the solver budget.
-    route_paths = self:project_paths_for_viewport(paths)
+    -- Kitty ribbons do not use cell lanes or rail solvers, so skip O(N^2) lane
+    -- assignment when projecting for image mode.
+    route_paths = self:project_paths_for_viewport(paths, kitty and { skip_lanes = true } or nil)
     if kitty then
       -- Image connector: ribbons need no lanes or rails, so the solver (and
       -- its wall-clock budget) is skipped entirely. A shared merge bag is
@@ -463,15 +465,31 @@ local function build_render_context(self)
     end
 
     -- Underline / solid-band helpers ride the same viewport cache.
-    local underline_layout = {
-      left_number_width = 0,
-      connector_core_width = self.connector_core_width,
-      rail_spacing = 1,
-      sidecar_numbers = true,
-    }
-    local underline_data = connector.compute_underlines(
-      route_paths, connector.compute_active_bars(route_paths), underline_layout)
-    delete_origin_right_lines = underline_data.delete_origin_right_lines or {}
+    if kitty then
+      -- Kitty mode has no cell lanes or rails; only the set of delete-origin
+      -- right line numbers is needed for right-pane origin underlines.
+      delete_origin_right_lines = {}
+      for _, p in ipairs(route_paths) do
+        if p.kind == "delete"
+            and not p.embedded_in_change
+            and not p.overflow_hidden
+            and p.origin_display_row
+            and not p.synthetic_origin
+            and p.origin_right_line then
+          delete_origin_right_lines[p.origin_right_line] = true
+        end
+      end
+    else
+      local underline_layout = {
+        left_number_width = 0,
+        connector_core_width = self.connector_core_width,
+        rail_spacing = 1,
+        sidecar_numbers = true,
+      }
+      local underline_data = connector.compute_underlines(
+        route_paths, connector.compute_active_bars(route_paths), underline_layout)
+      delete_origin_right_lines = underline_data.delete_origin_right_lines or {}
+    end
     add_origin_row_has_transition = {}
     for _, p in ipairs(route_paths) do
       if p.kind == "add"

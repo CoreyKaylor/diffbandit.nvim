@@ -114,13 +114,9 @@ end
 --- Write graphics commands to the host terminal: one escape sequence (a
 --- string) or a list of them, each wrapped for the active transport. Tests
 --- inject a capture sink that sees the exact wire bytes.
-function M.send(data)
-  local commands = type(data) == "table" and data or { data }
-  local wire
-  if M.passthrough() == "tmux" then
-    wire = tmux.wrap_all(commands)
-  else
-    wire = table.concat(commands)
+function M.send_raw(wire)
+  if not wire or wire == "" then
+    return true
   end
   if sink_override then
     sink_override(wire)
@@ -131,6 +127,17 @@ function M.send(data)
     return false
   end
   return pcall(send, wire)
+end
+
+function M.send(data)
+  local commands = type(data) == "table" and data or { data }
+  local wire
+  if M.passthrough() == "tmux" then
+    wire = tmux.wrap_all(commands)
+  else
+    wire = table.concat(commands)
+  end
+  return M.send_raw(wire)
 end
 
 local function env()

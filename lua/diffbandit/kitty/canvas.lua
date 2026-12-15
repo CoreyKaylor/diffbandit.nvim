@@ -13,6 +13,7 @@ local color = require("diffbandit.kitty.color")
 local curves = require("diffbandit.connector.curves")
 local detect = require("diffbandit.kitty.detect")
 local ids = require("diffbandit.kitty.ids")
+local native = require("diffbandit.native")
 local protocol = require("diffbandit.kitty.protocol")
 local raster = require("diffbandit.kitty.raster")
 local winbar = require("diffbandit.util.winbar")
@@ -595,12 +596,11 @@ function M.paint(host, ctx)
   timings.curves = ms(t0)
 
   if key ~= st.last_key then
-    t0 = now()
     -- The curve is IntelliJ divider-wide, centred between the two wedge
     -- columns; the band runs flat across the wedge columns themselves.
     local inner = math.max(1, layout.cols - 2) * cw
     local curve_w = math.min(inner, connector_width.kitty_divider_px(host.config, { w = cw, h = ch }))
-    local bytes, width, height = raster.render(ribbons, {
+    local render_spec = {
       cols = layout.cols,
       rows = layout.rows,
       cell_w = cw,
@@ -609,11 +609,40 @@ function M.paint(host, ctx)
       curve_w = curve_w,
       palette = palette,
       insertion_line = kitty_cfg.insertion_line,
-    })
-    timings.raster = ms(t0)
-    t0 = now()
-    transmit(host, st, bytes, width, height, layout)
-    timings.transmit = ms(t0)
+    }
+    local medium = detect.transmission(host.config)
+    local api = native.get()
+    if medium == "direct" and api and api.render_ribbons_kitty then
+      -- Fused native path: rasterizes into a reusable scratch buffer, zlib-
+      -- compresses, base64-chunks, and wraps tmux passthrough entirely inside
+      -- Rust — zero 1.6 MB RGBA copies across FFI or Lua string interning.
+      t0 = now()
+      local wire = api.render_ribbons_kitty(
+        ribbons,
+        render_spec,
+        st.id,
+        kitty_cfg.compress ~= false,
+        detect.passthrough() == "tmux"
+      )
+      timings.raster = ms(t0)
+      t0 = now()
+      local grid = layout.cols .. "x" .. layout.rows
+      if st.placed_grid and st.placed_grid ~= grid then
+        detect.send(protocol.delete(st.id))
+      end
+      st.placed_grid = grid
+      st.transmits = st.transmits + 1
+      detect.send_raw(wire)
+      detect.note_transmit()
+      timings.transmit = ms(t0)
+    else
+      t0 = now()
+      local bytes, width, height = raster.render(ribbons, render_spec)
+      timings.raster = ms(t0)
+      t0 = now()
+      transmit(host, st, bytes, width, height, layout)
+      timings.transmit = ms(t0)
+    end
     st.last_key = key
   end
   st.last_ribbons = ribbons

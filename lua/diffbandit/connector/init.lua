@@ -2271,7 +2271,7 @@ local function shallow_copy(tbl)
   return copy
 end
 
-function M.project_for_toplines(paths, left_topline, right_topline, left_height, right_height)
+function M.project_for_toplines(paths, left_topline, right_topline, left_height, right_height, opts)
   left_topline = math.max(1, left_topline or 1)
   right_topline = math.max(1, right_topline or 1)
   left_height = math.max(1, left_height or 1)
@@ -2629,7 +2629,9 @@ function M.project_for_toplines(paths, left_topline, right_topline, left_height,
     end
   end
 
-  assign_lanes(projected)
+  if not (opts and opts.skip_lanes) then
+    assign_lanes(projected)
+  end
   return projected
 end
 

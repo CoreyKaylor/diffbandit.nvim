@@ -28,10 +28,20 @@ local M = {}
 
 local UNIMPORTANT_LINE_CHAR_COUNT = 3
 
-local function make_lines(raw)
+local function make_lines(raw, iw_cache)
   local lines = {}
-  for i, content in ipairs(raw) do
-    local iw = content:gsub("%s+", "")
+  for i = 1, #raw do
+    local content = raw[i]
+    local iw
+    if content == "" then
+      iw = ""
+    else
+      iw = iw_cache[content]
+      if iw == nil then
+        iw = content:gsub("%s+", "")
+        iw_cache[content] = iw
+      end
+    end
     lines[i] = { content = content, iw = iw, nonspace = #iw }
   end
   return lines
@@ -477,8 +487,9 @@ end
 -- IW-equal edges out of each change — whitespace-only blocks vanish —
 -- instead of the exact re-alignment second step).
 function M.compare_lines(raw1, raw2, opts)
-  local lines1 = make_lines(raw1)
-  local lines2 = make_lines(raw2)
+  local iw_cache = {}
+  local lines1 = make_lines(raw1, iw_cache)
+  local lines2 = make_lines(raw2, iw_cache)
   local iw_changes = compare_smart(lines1, lines2)
 
   if opts and opts.ignore_whitespace then

@@ -32,102 +32,94 @@ local function strip_whitespace(s)
   return (s:gsub("%s+", ""))
 end
 
+-- MergeRangeUtil.getMergeType for word fragments (no true equality, no
+-- conflict resolver). Returns: 0 = unchanged, 1 = take left, 2 = take right,
+-- 3 = both identical, -1 = conflict.
+local function range_equal(a_text, as, ae, b_text, bs, be, pol)
+  local a = a_text:sub(as + 1, ae)
+  local b = b_text:sub(bs + 1, be)
+  if pol == "ignore_whitespace" then
+    return strip_whitespace(a) == strip_whitespace(b)
+  end
+  return a == b
+end
+
+local function merge_type_code(left, s1, e1, base, s2, e2, right, s3, e3, pol)
+  local left_empty = s1 == e1
+  local base_empty = s2 == e2
+  local right_empty = s3 == e3
+  if base_empty then
+    if left_empty then
+      return 2
+    elseif right_empty then
+      return 1
+    elseif range_equal(left, s1, e1, right, s3, e3, pol) then
+      return 3
+    end
+    return -1
+  end
+  if left_empty and right_empty then
+    return 3
+  end
+  local unchanged_left = range_equal(base, s2, e2, left, s1, e1, pol)
+  local unchanged_right = range_equal(base, s2, e2, right, s3, e3, pol)
+  if unchanged_left and unchanged_right then
+    return 0
+  end
+  if unchanged_left then
+    return 2
+  end
+  if unchanged_right then
+    return 1
+  end
+  if range_equal(left, s1, e1, right, s3, e3, pol) then
+    return 3
+  end
+  return -1
+end
+
+-- Text between change ranges. Under the whitespace policy it can still
+-- hold one side's whitespace edit; keep that edit (default policy).
+local function append_base_range(out, left, s1, e1, base, s2, e2, right, s3, e3)
+  if s1 == e1 and s2 == e2 and s3 == e3 then
+    return
+  end
+  local b_slice = base:sub(s2 + 1, e2)
+  local l_slice = left:sub(s1 + 1, e1)
+  local r_slice = right:sub(s3 + 1, e3)
+  if b_slice == l_slice and b_slice == r_slice then
+    out[#out + 1] = b_slice
+    return
+  end
+  local code = merge_type_code(left, s1, e1, base, s2, e2, right, s3, e3, "default")
+  if code == 1 or code == 3 or code == -1 then
+    out[#out + 1] = l_slice
+  elseif code == 2 then
+    out[#out + 1] = r_slice
+  else
+    out[#out + 1] = b_slice
+  end
+end
+
 -- MergeResolveUtil.SimpleHelper.execute for one policy. Texts are byte
 -- strings; returns the merged text or nil when a range is a real conflict.
 local function try_policy(left, base, right, policy)
-  local texts = { left, base, right }
-  local function slice(r, side)
-    return texts[side]:sub(r["start" .. side] + 1, r["end" .. side])
-  end
-  local function is_empty(r, side)
-    return r["start" .. side] == r["end" .. side]
-  end
-  local function equal(r, side1, side2, pol)
-    local a, b = slice(r, side1), slice(r, side2)
-    if pol == "ignore_whitespace" then
-      return strip_whitespace(a) == strip_whitespace(b)
-    end
-    return a == b
-  end
-
-  -- MergeRangeUtil.getMergeType for word fragments (no true equality, no
-  -- conflict resolver). Sides: 1 = left, 2 = base, 3 = right.
-  local function merge_type(r, pol)
-    local left_empty, base_empty, right_empty = is_empty(r, 1), is_empty(r, 2), is_empty(r, 3)
-    if base_empty then
-      if left_empty then
-        return { right = true }
-      elseif right_empty then
-        return { left = true }
-      elseif equal(r, 1, 3, pol) then
-        return { left = true, right = true }
-      end
-      return { conflict = true, left = true, right = true }
-    end
-    if left_empty and right_empty then
-      return { left = true, right = true }
-    end
-    local unchanged_left = equal(r, 2, 1, pol)
-    local unchanged_right = equal(r, 2, 3, pol)
-    if unchanged_left and unchanged_right then
-      return {}
-    end
-    if unchanged_left then
-      return { right = true }
-    end
-    if unchanged_right then
-      return { left = true }
-    end
-    if equal(r, 1, 3, pol) then
-      return { left = true, right = true }
-    end
-    return { conflict = true, left = true, right = true }
-  end
-
   local out = {}
   local last1, last2, last3 = 0, 0, 0
-  local function next_range(e1, e2, e3)
-    local r = { start1 = last1, end1 = e1, start2 = last2, end2 = e2, start3 = last3, end3 = e3 }
-    last1, last2, last3 = e1, e2, e3
-    return r
-  end
-
-  -- Text between change ranges. Under the whitespace policy it can still
-  -- hold one side's whitespace edit; keep that edit (default policy).
-  local function append_base(r)
-    if is_empty(r, 1) and is_empty(r, 2) and is_empty(r, 3) then
-      return
-    end
-    if equal(r, 2, 1, "default") and equal(r, 2, 3, "default") then
-      out[#out + 1] = slice(r, 2)
-      return
-    end
-    local t = merge_type(r, "default")
-    if t.left then
-      out[#out + 1] = slice(r, 1)
-    elseif t.right then
-      out[#out + 1] = slice(r, 3)
-    else
-      out[#out + 1] = slice(r, 2)
-    end
-  end
-
-  local function append_conflict(r)
-    local t = merge_type(r, policy)
-    if t.conflict or not (t.left or t.right) then
-      return false
-    end
-    out[#out + 1] = t.left and slice(r, 1) or slice(r, 3)
-    return true
-  end
 
   for _, fragment in ipairs(word_diff.compare_merge(left, base, right, policy)) do
-    append_base(next_range(fragment.start1, fragment.start2, fragment.start3))
-    if not append_conflict(next_range(fragment.end1, fragment.end2, fragment.end3)) then
+    local fs1, fs2, fs3 = fragment.start1, fragment.start2, fragment.start3
+    append_base_range(out, left, last1, fs1, base, last2, fs2, right, last3, fs3)
+
+    local fe1, fe2, fe3 = fragment.end1, fragment.end2, fragment.end3
+    local code = merge_type_code(left, fs1, fe1, base, fs2, fe2, right, fs3, fe3, policy)
+    if code <= 0 then
       return nil
     end
+    out[#out + 1] = (code == 2) and right:sub(fs3 + 1, fe3) or left:sub(fs1 + 1, fe1)
+    last1, last2, last3 = fe1, fe2, fe3
   end
-  append_base(next_range(#left, #base, #right))
+  append_base_range(out, left, last1, #left, base, last2, #base, right, last3, #right)
   return table.concat(out)
 end
 

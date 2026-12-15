@@ -315,15 +315,15 @@ function M.display_glyph(self, glyph)
   })
 end
 
-function M.project_paths_for_toplines(self, paths, left_topline, right_topline, left_height, right_height)
-  return connector.project_for_toplines(paths, left_topline, right_topline, left_height, right_height)
+function M.project_paths_for_toplines(self, paths, left_topline, right_topline, left_height, right_height, opts)
+  return connector.project_for_toplines(paths, left_topline, right_topline, left_height, right_height, opts)
 end
 
-function M.project_paths_for_viewport(self, paths)
+function M.project_paths_for_viewport(self, paths, opts)
   local left_topline, right_topline = self:gutter_toplines()
   local left_height = vim.api.nvim_win_is_valid(self.left_win) and nvim.get_window_height(self.left_win) or 1
   local right_height = vim.api.nvim_win_is_valid(self.right_win) and nvim.get_window_height(self.right_win) or 1
-  return self:project_paths_for_toplines(paths, left_topline, right_topline, left_height, right_height)
+  return self:project_paths_for_toplines(paths, left_topline, right_topline, left_height, right_height, opts)
 end
 
 function M.precompute_connector_core_width(self)
