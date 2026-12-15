@@ -18,6 +18,7 @@
 :DiffBandit-native	diffbandit.txt	/*:DiffBandit-native*
 :DiffBandit-ops	diffbandit.txt	/*:DiffBandit-ops*
 :DiffBandit-orig	diffbandit.txt	/*:DiffBandit-orig*
+:DiffBandit-pr	diffbandit.txt	/*:DiffBandit-pr*
 :DiffBandit-rebase	diffbandit.txt	/*:DiffBandit-rebase*
 :DiffBandit-reflog	diffbandit.txt	/*:DiffBandit-reflog*
 :DiffBandit-show	diffbandit.txt	/*:DiffBandit-show*

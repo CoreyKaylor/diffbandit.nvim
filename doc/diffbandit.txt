@@ -198,6 +198,23 @@ COMMANDS                                            *diffbandit-commands*
 :DiffBandit ops
         Open the Jujutsu Operation Log Time Machine.
 
+                                                     *:DiffBandit-pr*
+:DiffBandit pr [number | --review-requested | --open | --mine | --drafts | --closed]
+        Open the `gh`-powered GitHub Pull Request Browser workspace, or jump
+        directly into PR Review Mode when given a PR [number] (e.g. `42` or
+        `#42`). Requires the GitHub CLI (`gh`) authenticated for the repo;
+        runs in pure Lua with zero working-tree disruption.
+
+        Inside PR Review Mode:
+          v / V         Toggle Viewed state / mark Viewed & jump next unviewed
+          u / t         Filter sidebar to unviewed files / files with threads
+          m / ]m / [m   Cycle scope (Full PR / Commit / Since Last Review)
+          c / s         Stage comment or ```suggestion``` (normal or visual)
+          <CR> / K      Open Thread Drawer for the current line (a reply, r resolve)
+          ]t / [t / H   Next/prev unresolved thread PR-wide / toggle resolved
+          T / P / X     Thread Inbox / PR Overview / CI Checks & failed logs
+          S / R / gx    Atomic Submit Review / Refresh (keeps drafts) / Web
+
                                                   *:DiffBandit-merge*
 :DiffBandit merge [path]
         Open a three-pane resolver for an unmerged Git conflict. If [path] is

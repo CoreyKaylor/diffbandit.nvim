@@ -1187,6 +1187,110 @@ function M.git_stashes(opts)
   return view, err
 end
 
+function M.git_prs(opts)
+  opts = opts or {}
+  local replace_view = opts.replace_view
+  local config = state.get_config()
+  ensure_highlights(config)
+  local root = git_mod.root(opts)
+  local existing = root and find_open_view("prs", root) or nil
+  if existing and type(existing.focus) == "function" then
+    existing:focus()
+    close_replaced_view(replace_view, existing)
+    return existing, nil
+  end
+  local pr_view = require("diffbandit.pr.view")
+  local view, err = pr_view.open(config, opts, {
+    open_pr = function(number, open_opts)
+      local session, serr = M.git_pr(number, open_opts)
+      if not session and serr then
+        nvim.notify_error(tostring(serr), "DiffBandit pr")
+      end
+    end,
+    open_log = function(action_opts)
+      local browser, lerr = M.git_log(action_opts)
+      if not browser and lerr then
+        nvim.notify_error(tostring(lerr))
+      end
+    end,
+    open_branches = function(action_opts)
+      local bview, berr = M.git_branches(action_opts)
+      if not bview and berr then
+        nvim.notify_error(tostring(berr))
+      end
+    end,
+    open_stashes = function(action_opts)
+      local sview, serr = M.git_stashes(action_opts)
+      if not sview and serr then
+        nvim.notify_error(tostring(serr))
+      end
+    end,
+    open_reflog = function(action_opts)
+      local rview, rerr = M.git_reflog(action_opts)
+      if not rview and rerr then
+        nvim.notify_error(tostring(rerr))
+      end
+    end,
+    open_panel = open_or_focus_changes,
+  })
+  if view then
+    close_replaced_view(replace_view, view)
+  end
+  return view, err
+end
+
+function M.git_pr(number, opts)
+  opts = opts or {}
+  if not number or tostring(number) == "" then
+    return M.git_prs(opts)
+  end
+  local num = tonumber((tostring(number):gsub("^#", "")))
+  if not num then
+    return nil, "invalid PR number: " .. tostring(number)
+  end
+  local config = state.get_config()
+  ensure_highlights(config)
+  local root, root_err = git_mod.root(opts)
+  if not root then
+    return nil, root_err or "not inside a Git repository"
+  end
+
+  local gh = require("diffbandit.pr.gh")
+  local repo_info = opts.repo
+  if not repo_info then
+    local rerr
+    repo_info, rerr = gh.detect_repo(root)
+    if not repo_info then
+      return nil, rerr
+    end
+  end
+  local details = opts.details
+  if not details then
+    local derr
+    details, derr = gh.fetch_pr_details(root, repo_info.owner, repo_info.name, num)
+    if not details then
+      return nil, derr
+    end
+  end
+
+  gh.ensure_pr_objects_local(root, details.base_ref, details.base_oid, details.head_oid, details.number)
+
+  local pr_review_mod = require("diffbandit.pr.review")
+  local review = pr_review_mod.new(root, details, {
+    hex_opts = (config.ui or {}).hex or {},
+  })
+  local queue = review:build_queue(opts.preferred_path)
+  if #queue.entries == 0 then
+    return nil, string.format("PR #%d has no changed files", num)
+  end
+  local session, serr = start_review_queue(queue, { return_to = opts.return_to })
+  if not session then
+    return nil, serr
+  end
+  review:attach(session)
+  return session, nil
+end
+
 function M.git_rebase(base, opts)
   opts = opts or {}
   local config = state.get_config()
@@ -1255,6 +1359,12 @@ function M.git_menu(opts)
     end,
     reflog = function(action_opts)
       local view, err = M.git_reflog(action_opts)
+      if not view and err then
+        nvim.notify_error(tostring(err))
+      end
+    end,
+    prs = function(action_opts)
+      local view, err = M.git_prs(action_opts)
       if not view and err then
         nvim.notify_error(tostring(err))
       end

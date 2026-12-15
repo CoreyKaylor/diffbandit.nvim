@@ -109,8 +109,14 @@ local function row_for_entry(session, entry, index, width, opts)
   local state = (session.panel and session.panel.stage_states or {})[index] or "unstaged"
   local name = filename(entry.path)
   local parent = dirname(entry.path)
+  local pr_review = session and session.pr_review
   local prefix
-  if entry_kind(entry) == "unmerged" then
+  local right_badge = ""
+  if pr_review then
+    local check, _, badge = pr_review:sidebar_badge(entry.path)
+    prefix = string.format("  %s%s %s ", indent, check, status_icon(session, entry))
+    right_badge = badge
+  elseif entry_kind(entry) == "unmerged" then
     prefix = string.format("  %s! %s ", indent, status_icon(session, entry))
   elseif is_review_panel(session) then
     prefix = string.format("  %s%s ", indent, status_icon(session, entry))
@@ -118,12 +124,19 @@ local function row_for_entry(session, entry, index, width, opts)
     prefix = string.format("  %s%s %s ", indent, stage_symbol(session, state), status_icon(session, entry))
   end
   local base = prefix .. name
-  local parent_width = math.max(0, width - vim.fn.strdisplaywidth(base) - 1)
+  local badge_suffix = right_badge ~= "" and (" " .. right_badge) or ""
+  local badge_w = vim.fn.strdisplaywidth(badge_suffix)
+  local avail = math.max(12, width - badge_w)
+  local parent_width = math.max(0, avail - vim.fn.strdisplaywidth(base) - 1)
   local text
   if parent ~= "" and parent_width > 3 and not opts.hide_parent then
     text = base .. " " .. ui.truncate_dotted(parent, parent_width)
   else
-    text = ui.truncate_dotted(base, width)
+    text = ui.truncate_dotted(base, avail)
+  end
+  if badge_suffix ~= "" then
+    local gap = math.max(1, avail - vim.fn.strdisplaywidth(text))
+    text = text .. string.rep(" ", gap) .. right_badge
   end
   return {
     text = text,
@@ -1054,29 +1067,34 @@ function M.render_commit(session)
     return
   end
   if is_review_panel(session) then
-    local details = panel.details or {}
-    local lines = {}
-    if details.title and details.title ~= "" then
-      lines[#lines + 1] = details.title
+    local lines
+    if session.pr_review and type(session.pr_review.progress_card_lines) == "function" then
+      lines = session.pr_review:progress_card_lines()
     else
-      lines[#lines + 1] = "Git review"
-    end
-    if details.subtitle and details.subtitle ~= "" then
-      lines[#lines + 1] = details.subtitle
-    end
-    if details.base and details.target then
-      lines[#lines + 1] = "Range: " .. tostring(details.base) .. " -> " .. tostring(details.target)
-    end
-    if details.author and details.author ~= "" then
-      lines[#lines + 1] = "Author: " .. tostring(details.author)
-    end
-    if details.date and details.date ~= "" then
-      lines[#lines + 1] = "Date: " .. tostring(details.date)
-    end
-    local help = M.review_help(session)
-    if help ~= "" then
-      lines[#lines + 1] = ""
-      lines[#lines + 1] = help
+      local details = panel.details or {}
+      lines = {}
+      if details.title and details.title ~= "" then
+        lines[#lines + 1] = details.title
+      else
+        lines[#lines + 1] = "Git review"
+      end
+      if details.subtitle and details.subtitle ~= "" then
+        lines[#lines + 1] = details.subtitle
+      end
+      if details.base and details.target then
+        lines[#lines + 1] = "Range: " .. tostring(details.base) .. " -> " .. tostring(details.target)
+      end
+      if details.author and details.author ~= "" then
+        lines[#lines + 1] = "Author: " .. tostring(details.author)
+      end
+      if details.date and details.date ~= "" then
+        lines[#lines + 1] = "Date: " .. tostring(details.date)
+      end
+      local help = M.review_help(session)
+      if help ~= "" then
+        lines[#lines + 1] = ""
+        lines[#lines + 1] = help
+      end
     end
     nvim.set_buffer_options(panel.commit_buf, { modifiable = true })
     vim.api.nvim_buf_set_lines(panel.commit_buf, 0, -1, false, lines)
@@ -1860,6 +1878,9 @@ function M.setup_keymaps(session)
       vim.keymap.set("n", spec.lhs, spec.fn,
         keyhelp.opts(buf, spec.section, spec.desc, { buffer = buf, nowait = true, noremap = true, silent = true }))
     end
+  end
+  if session.pr_review and type(session.pr_review.bind_panel_keys) == "function" then
+    session.pr_review:bind_panel_keys(session)
   end
 end
 

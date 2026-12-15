@@ -67,6 +67,7 @@ function M.open_menu(root, callbacks)
     { label = "Local Changes / Commit Panel", id = "changes" },
     { label = "Branches & Divergence", id = "branches" },
     { label = "Stashes", id = "stashes" },
+    { label = "Pull Requests (gh)", id = "prs" },
     { label = "Reflog / Time Machine", id = "reflog" },
     { label = "Interactive Rebase Planner", id = "rebase" },
     { label = "Show Log", id = "log" },
@@ -89,6 +90,8 @@ function M.open_menu(root, callbacks)
       callbacks.branches({ root = root })
     elseif action.id == "stashes" and callbacks.stashes then
       callbacks.stashes({ root = root })
+    elseif action.id == "prs" and callbacks.prs then
+      callbacks.prs({ root = root })
     elseif action.id == "reflog" and callbacks.reflog then
       callbacks.reflog({ root = root })
     elseif action.id == "rebase" and callbacks.rebase then

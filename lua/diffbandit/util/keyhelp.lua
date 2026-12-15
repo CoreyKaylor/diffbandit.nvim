@@ -30,6 +30,8 @@ M.SECTIONS = {
   "Stashes",
   "Rebase",
   "Operation",
+  "PRs",
+  "PR Review",
   "Workspaces",
 }
 

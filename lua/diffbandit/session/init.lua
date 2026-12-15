@@ -966,6 +966,9 @@ function Session:setup_keymaps()
       vim.api.nvim_set_current_win(self.left_win)
     end
   end, "Navigation", "Go to the left pane")
+  if self.pr_review and type(self.pr_review.bind_diff_keys) == "function" then
+    self.pr_review:bind_diff_keys(self)
+  end
   keymaps.reassert_later(self, { self.left_buf, self.right_buf })
 end
 
@@ -1825,6 +1828,9 @@ end
 
 function Session:close()
   if self.disposed then
+    return
+  end
+  if type(self.before_close) == "function" and self.before_close(self) == false then
     return
   end
   local return_to = self.return_to

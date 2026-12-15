@@ -370,6 +370,7 @@ local HELP_SECTIONS = {
       { ":DiffBandit checkout [branch]", "Checkout a Git branch with safeguards" },
       { ":DiffBandit reflog", "Open Git Reflog Time Machine (or jj ops)" },
       { ":DiffBandit ops", "Open Jujutsu Operation Log (time machine)" },
+      { ":DiffBandit pr [number]", "Open GitHub PR browser or review PR #number (via gh)" },
       { ":DiffBandit merge [path]", "Open three-pane merge conflict resolver" },
     },
   },
@@ -717,6 +718,28 @@ local SUBCOMMANDS = {
     desc = "Open DiffBandit Jujutsu Operation Log (time machine)",
     run = function()
       report(diffbandit.jj_ops())
+    end,
+  },
+  pr = {
+    desc = "Open GitHub PR browser or review PR #number (via gh CLI)",
+    run = function(args)
+      local first = args[1]
+      if not first or first == "" then
+        report(diffbandit.git_prs({}))
+        return
+      end
+      if first:match("^%-%-") then
+        local filter = first:sub(3):gsub("%-", "_")
+        report(diffbandit.git_prs({ filter = filter }))
+        return
+      end
+      report(diffbandit.git_pr(first, {}))
+    end,
+    complete = function(sub_args, arglead)
+      if #sub_args <= 1 then
+        return filter_prefix({ "--review-requested", "--open", "--mine", "--drafts", "--closed" }, arglead)
+      end
+      return {}
     end,
   },
   merge = {

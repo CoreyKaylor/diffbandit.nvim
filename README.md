@@ -58,6 +58,14 @@ documents without distorting either one.
   with action badges, live `Delta vs current HEAD` inspector, `<CR>` diff
   recovery, non-destructive rescue branch (`b`), cherry-pick (`y`), and
   Soft/Mixed/Hard restore (`r`).
+- **GitHub Pull Request Browser & Review Workbench** (`:DiffBandit pr [number]`,
+  powered by the `gh` CLI in 100% pure Lua): zero working-tree disruption,
+  filterable PR browser with live preview, GitHub-synced Viewed checkboxes
+  (`v`/`V`), 3 diff scopes (`Full PR` / `Single Commit` / `Since Last Review`),
+  Bezier-safe inline thread pills, Thread Drawer, Thread Inbox (`T`), PR
+  Overview (`P`), CI Checks + failed Actions log viewer (`X`), multi-line
+  comments (`c`) & ```` ```suggestion ```` blocks (`s`) staged locally, unsent-draft
+  exit guard, and atomic review submission (`S`).
 - Walk a Git log (or one file's history) commit by commit with `]r` and `[r`.
 - Read-only Git workflow review for branch comparisons, commit logs, commit
   changes, and guarded branch checkout.
@@ -245,6 +253,8 @@ Open Git workflow helpers:
 :DiffBandit rebase main
 :DiffBandit reflog
 :DiffBandit ops
+:DiffBandit pr
+:DiffBandit pr 42
 :DiffBandit show HEAD
 :DiffBandit compare main feature
 :DiffBandit checkout feature
@@ -309,6 +319,7 @@ DiffBandit also exposes common review workflows:
 :DiffBandit rebase [base]        " Visual Interactive Rebase Planner
 :DiffBandit reflog               " Git Reflog Time Machine (auto-routes to jj Ops in jj)
 :DiffBandit ops                  " Jujutsu Operation Log Time Machine
+:DiffBandit pr [number]          " GitHub PR Browser or direct PR review (via gh)
 :DiffBandit show HEAD            " review files changed by one commit
 :DiffBandit compare main feature " compare branches or refs
 :DiffBandit compare main feature --direct
