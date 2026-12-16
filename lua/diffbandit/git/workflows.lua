@@ -63,20 +63,32 @@ end
 
 function M.open_menu(root, callbacks)
   callbacks = callbacks or {}
+  local caps = git.capabilities(root)
   local actions = {
     { label = "Local Changes / Commit Panel", id = "changes" },
     { label = "Branches & Divergence", id = "branches" },
-    { label = "Stashes", id = "stashes" },
-    { label = "Pull Requests (gh)", id = "prs" },
-    { label = "Reflog / Time Machine", id = "reflog" },
-    { label = "Interactive Rebase Planner", id = "rebase" },
-    { label = "Show Log", id = "log" },
-    { label = "Show Current File History", id = "file_log" },
-    { label = "Compare Branches", id = "compare" },
-    { label = "Checkout Branch", id = "checkout" },
   }
+  if caps.stashes then
+    actions[#actions + 1] = { label = "Stashes", id = "stashes" }
+  end
+  if caps.kind == "git" then
+    actions[#actions + 1] = { label = "Pull Requests (gh)", id = "prs" }
+  end
+  if caps.reflog or caps.ops then
+    actions[#actions + 1] = {
+      label = caps.ops and "Operation Log / Time Machine" or "Reflog / Time Machine",
+      id = "reflog",
+    }
+  end
+  if caps.interactive_rebase then
+    actions[#actions + 1] = { label = "Interactive Rebase Planner", id = "rebase" }
+  end
+  actions[#actions + 1] = { label = "Show Log", id = "log" }
+  actions[#actions + 1] = { label = "Show Current File History", id = "file_log" }
+  actions[#actions + 1] = { label = "Compare Branches", id = "compare" }
+  actions[#actions + 1] = { label = "Checkout Branch", id = "checkout" }
   vim.ui.select(actions, {
-    prompt = "DiffBandit Git",
+    prompt = "DiffBandit " .. (caps.label or "Git"),
     format_item = function(action)
       return action.label
     end,

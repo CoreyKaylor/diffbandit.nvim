@@ -54,6 +54,7 @@ local specs = {
   "45_kitty.lua",
   "46_kitty_tmux.lua",
   "50_jj.lua",
+  "52_hg.lua",
   "65_workspaces.lua",
   "70_history_ops.lua",
   "75_pr_review.lua",

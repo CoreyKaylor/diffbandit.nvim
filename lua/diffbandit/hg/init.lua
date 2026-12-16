@@ -105,48 +105,59 @@ end
 
 local function hg_exec(root, args, opts)
   opts = opts or {}
-  local run_opts = {
+  local output, err = process.run(build_cmd(args), {
     cwd = root,
-    text = opts.text,
-    stdin = opts.stdin,
     env = vim.tbl_extend("force", { HGPLAIN = "1" }, opts.env or {}),
-  }
-  local result = process.run_sync(build_cmd(args), run_opts)
-  if not result.ok then
-    return nil, result.error or "hg command failed", result.code
+  })
+  if output == nil then
+    return nil, err or "hg command failed"
   end
-  return result.stdout or "", nil, result.code
+  return output, nil
 end
 
 local function hg_read(root, args)
-  return hg_exec(root, args, { text = false })
+  return hg_exec(root, args)
 end
 
 local function hg_output(root, args)
-  return hg_exec(root, args, { text = true })
+  return hg_exec(root, args)
 end
 
 local function hg_async(root, args, callback)
-  local token = pending.begin("hg_async")
-  process.run_async(build_cmd(args), {
-    cwd = root,
-    text = true,
-    env = { HGPLAIN = "1" },
-  }, function(result)
-    vim.schedule(function()
-      local ok, err = pcall(function()
-        if result.ok then
-          callback(true, nil, result.stdout or "")
-        else
-          callback(false, result.error or "hg command failed", result.stdout or "")
+  local cmd = build_cmd(args)
+  if vim.system then
+    local token = pending.begin("hg_async")
+    local ok, spawn_err = pcall(vim.system, cmd, {
+      cwd = root,
+      text = false,
+      env = { HGPLAIN = "1" },
+    }, function(result)
+      local err
+      if result.code ~= 0 then
+        err = trim(result.stderr or result.stdout or "")
+        if err == "" then
+          err = "hg command failed"
+        end
+      end
+      vim.schedule(function()
+        local cb_ok, cb_err = pcall(callback, result.code == 0, err, result.stdout or "")
+        pending.done(token)
+        if not cb_ok then
+          error(cb_err, 0)
         end
       end)
-      pending.done(token)
-      if not ok then
-        error(err, 0)
-      end
     end)
+    if not ok then
+      pending.done(token)
+      error(spawn_err, 0)
+    end
+    return true
+  end
+  local output, err = hg_exec(root, args)
+  vim.schedule(function()
+    callback(output ~= nil, err, output or "")
   end)
+  return true
 end
 
 -- ---------------------------------------------------------------------------
@@ -429,7 +440,7 @@ local sources = git_sources.new({
   read_worktree = shared.read_worktree_text,
   read_worktree_raw = shared.read_worktree_raw,
   read_worktree_symlink = shared.read_worktree_symlink,
-  find_loaded_buffer = git.find_loaded_buffer,
+  find_loaded_buffer = shared.find_loaded_buffer,
   has_modified_loaded_buffer = shared.has_modified_loaded_buffer,
 })
 
@@ -683,26 +694,23 @@ end
 local function build_refs(branch, bookmarks_raw, tags_raw, is_wc_parent)
   local refs = {}
   local seen = {}
-  local function add(label, kind)
+  local function add(label)
     if label and label ~= "" and not seen[label] then
       seen[label] = true
-      refs[#refs + 1] = { label = label, kind = kind }
+      refs[#refs + 1] = label
     end
   end
   if is_wc_parent then
-    add(".", "head")
+    add(branch and branch ~= "" and ("@ -> " .. branch) or "@")
+  elseif branch and branch ~= "" and branch ~= "default" then
+    add(branch)
   end
   for _, bm in ipairs(vim.split(bookmarks_raw or "", "%s+", { trimempty = true })) do
-    add(bm, "branch")
-  end
-  if branch and branch ~= "" and branch ~= "default" then
-    add(branch, "branch")
-  elseif branch == "default" and is_wc_parent then
-    add("default", "branch")
+    add(bm)
   end
   for _, tag in ipairs(vim.split(tags_raw or "", "%s+", { trimempty = true })) do
     if tag ~= "tip" then
-      add(tag, "tag")
+      add("tag: " .. tag)
     end
   end
   return refs
@@ -729,6 +737,7 @@ local function parse_log(output, wc_node)
           branch = branch,
           bookmarks = bookmarks,
           refs = build_refs(branch, f[8], f[9], is_wc),
+          is_head = is_wc,
           immutable = f[10] == "public",
           working_copy = is_wc,
           description = f[11] or "",

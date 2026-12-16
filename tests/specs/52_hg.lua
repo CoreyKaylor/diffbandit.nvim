@@ -50,7 +50,7 @@ do
   local c3 = "3333333333333333333333333333333333333333"
   local null_node = "0000000000000000000000000000000000000000"
 
-  local script = string.format([[#!/usr/bin/env bash
+  local script = string.format([=[#!/usr/bin/env bash
 set -euo pipefail
 echo "$*" >> %q
 # Strip leading --noninteractive
@@ -169,7 +169,7 @@ case "$sub" in
     exit 0
     ;;
 esac
-]],
+]=],
     call_log, dir, state_file, state_file,
     c2, c2, c1,
     c3, c1, c2,
@@ -310,6 +310,30 @@ esac
     assert_eq(has_buf_map(bview.buf, "r"), false, "hg branches omits r (git rebase)")
     bview.close()
 
+    -- :DiffBandit menu opens cleanly and filters to hg-supported entries.
+    local orig_select = vim.ui.select
+    local menu_items, menu_prompt
+    vim.ui.select = function(items, sel_opts)
+      menu_items = items
+      menu_prompt = sel_opts and sel_opts.prompt
+    end
+    local menu_ok, menu_err = pcall(function()
+      diffbandit.git_menu({ root = dir })
+    end)
+    vim.ui.select = orig_select
+    assert_eq(menu_ok, true, "git_menu opens cleanly in hg: " .. tostring(menu_err))
+    assert_eq(menu_prompt, "DiffBandit Mercurial", "menu prompt uses Mercurial label")
+    local menu_ids = {}
+    for _, item in ipairs(menu_items or {}) do
+      menu_ids[item.id] = true
+    end
+    assert_eq(menu_ids.changes, true, "hg menu includes changes")
+    assert_eq(menu_ids.log, true, "hg menu includes log")
+    assert_eq(menu_ids.branches, true, "hg menu includes branches")
+    assert_eq(menu_ids.stashes, nil, "hg menu omits stashes")
+    assert_eq(menu_ids.reflog, nil, "hg menu omits reflog")
+    assert_eq(menu_ids.rebase, nil, "hg menu omits interactive rebase")
+
     -- Unsupported workspaces fail cleanly with descriptive messages.
     local _, reflog_err = diffbandit.git_reflog({ root = dir })
     assert_eq(reflog_err ~= nil and reflog_err:find("Mercurial", 1, true) ~= nil, true, "reflog reports unsupported for hg")
@@ -325,6 +349,37 @@ esac
     local cmp_queue, cmp_err = vcs.compare_queue(dir, c1, c2, {}, cfg.git)
     assert_eq(cmp_err, nil, "compare_queue works for hg")
     assert_eq(cmp_queue.vcs, "hg", "compare_queue preserves vcs = hg")
+
+    -- Async VCS callbacks (log_stats_async, commit_details_async, branch_details_async, remotes, toggle_file_stage_async).
+    local stats_res
+    vcs.log_stats_async(dir, { all = true }, function(s) stats_res = s end)
+    assert_eq(vim.wait(2000, function() return stats_res ~= nil end, 15), true, "log_stats_async completes")
+    assert_eq(stats_res[c2] and stats_res[c2].files, 2, "log_stats_async parses file count")
+
+    local det_res
+    vcs.commit_details_async(dir, c2, nil, function(d) det_res = d end)
+    assert_eq(vim.wait(2000, function() return det_res ~= nil end, 15), true, "commit_details_async completes")
+    assert_eq(det_res.author, "Alice", "commit_details_async parses author")
+    assert_eq(#(det_res.files or {}), 1, "commit_details_async loads changed files")
+
+    local bdet_res
+    vcs.branch_details_async(dir, "feat", function(d) bdet_res = d end)
+    assert_eq(vim.wait(2000, function() return bdet_res ~= nil end, 15), true, "branch_details_async completes")
+    assert_eq(bdet_res.name, "feat", "branch_details_async returns details")
+
+    local fetch_ok, pull_ok, push_ok
+    vcs.fetch_async(dir, function(res) fetch_ok = res end)
+    vcs.pull_async(dir, function(res) pull_ok = res end)
+    vcs.push_async(dir, {}, function(res) push_ok = res end)
+    assert_eq(vim.wait(2000, function() return fetch_ok ~= nil and pull_ok ~= nil and push_ok ~= nil end, 15), true,
+      "remote async helpers complete")
+    assert_eq(fetch_ok and pull_ok and push_ok, true, "remote async helpers succeed")
+
+    local toggle_done
+    vcs.toggle_file_stage_async(dir, by_path["app.lua"].entry, {}, "unstaged", function(res) toggle_done = res end)
+    assert_eq(vim.wait(2000, function() return toggle_done ~= nil end, 15), true, "toggle_file_stage_async completes")
+    assert_eq(toggle_done, true, "toggle_file_stage_async succeeds")
+    vcs.unstage_file(dir, by_path["app.lua"].entry)
 
     -- Graft & backout wrappers invoke hg graft / hg backout.
     assert_eq((vcs.cherry_pick(dir, c3)), true, "hg graft wrapper succeeds")
