@@ -945,7 +945,7 @@ function M.current_branch(root)
 end
 
 function M.default_branch(root)
-  for _, cand in ipairs({ "default", "main", "master" }) do
+  for _, cand in ipairs({ "main", "master", "default" }) do
     if M.is_revision(root, cand) then
       return cand
     end

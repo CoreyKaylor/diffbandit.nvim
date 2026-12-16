@@ -439,17 +439,20 @@ esac
       assert_eq(cq.entries[1].path, "a.txt", "commit_queue entry is a.txt")
 
       -- Bookmarks + branch details + 3-way merge conflict + resolve.
-      assert_eq((vcs.create_branch(real_dir, "feature", commits[2].hash)), true, "create bookmark at parent")
+      assert_eq((vcs.create_branch(real_dir, "main", commits[1].hash)), true, "create main bookmark at tip")
+      assert_eq((vcs.create_branch(real_dir, "feature", commits[2].hash)), true, "create feature bookmark at parent")
       assert_eq((vcs.checkout_branch(real_dir, "feature")), true, "update to feature bookmark")
       vim.fn.writefile({ "alpha", "FEATURE", "gamma" }, real_dir .. "/a.txt")
       assert_eq(hg_run("commit", "-m", "feature edit").code, 0, "commit on feature bookmark")
 
       local branches, berr = vcs.list_branches(real_dir)
       assert_eq(berr, nil, "real hg list_branches succeeds")
-      assert_eq(#branches >= 2, true, "real hg lists bookmark and default branch")
+      assert_eq(#branches >= 2, true, "real hg lists bookmarks and default branch")
       local bdet, bderr = vcs.branch_details(real_dir, "feature")
       assert_eq(bderr, nil, "real hg branch_details succeeds")
-      assert_eq(bdet.ahead_base, 1, "real hg feature bookmark is 1 ahead of default")
+      assert_eq(bdet.base_ref, "main", "real hg branch_details uses main bookmark as base_ref")
+      assert_eq(bdet.ahead_base, 1, "real hg feature bookmark is 1 ahead of main")
+      assert_eq(bdet.behind_base, 1, "real hg feature bookmark is 1 behind main")
 
       local merge_res = hg_run("merge", "--tool", "internal:merge", "-r", commits[1].hash)
       assert_eq(merge_res.code ~= 0, true, "conflicting merge exits non-zero")
