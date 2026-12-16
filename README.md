@@ -552,7 +552,8 @@ Inside a diff view:
 
 At a file boundary, `]c` and `[c` first notify that the next press will move to
 the next or previous file. This keeps hunk navigation deliberate while still
-making multi-file Git review quick.
+making multi-file Git review quick. Set `navigation.confirm_file_boundary` to
+`false` to move on the first press instead.
 
 ## Folder Diff
 

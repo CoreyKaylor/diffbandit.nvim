@@ -130,6 +130,10 @@ local defaults = {
       next = "]c",
       prev = "[c",
     },
+    -- In a multi-file review, a hunk jump past the last (first) hunk only
+    -- notifies, and a second jump opens the next (previous) changed file.
+    -- Set to false to open it on the first jump.
+    confirm_file_boundary = true,
     document_keys = {
       top = "[d",
       bottom = "]d",

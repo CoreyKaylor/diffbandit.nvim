@@ -2496,6 +2496,48 @@ do
 end
 
 do
+  local original_notify = vim.notify
+  local messages = {}
+  vim.notify = function(msg)
+    messages[#messages + 1] = msg
+  end
+  local fake = setmetatable({
+    config = { navigation = { confirm_file_boundary = false } },
+    file_queue = { entries = { { path = "one" }, { path = "two" } } },
+    file_queue_index = 1,
+    transitions = {},
+  }, Session)
+  fake.goto_queue_file = function(self, index, chunk_position)
+    self.transitions[#self.transitions + 1] = {
+      index = index,
+      chunk_position = chunk_position,
+    }
+    self.file_queue_index = index
+    return true
+  end
+
+  assert_eq(fake:confirm_file_boundary("next"), true,
+    "Unconfirmed next boundary press should be handled")
+  assert_eq(#fake.transitions, 1,
+    "Unconfirmed next boundary press should open the next file")
+  assert_eq(fake.transitions[1].index, 2,
+    "Unconfirmed next boundary press should target the next file")
+  assert_eq(fake.transitions[1].chunk_position, "top",
+    "Unconfirmed next file transition should land at the top of the next file")
+  assert_eq(fake:confirm_file_boundary("prev"), true,
+    "Unconfirmed previous boundary press should be handled")
+  assert_eq(#fake.transitions, 2,
+    "Unconfirmed previous boundary press should open the previous file")
+  assert_eq(fake.transitions[2].index, 1,
+    "Unconfirmed previous boundary press should target the previous file")
+  assert_eq(fake.pending_file_boundary, nil,
+    "Unconfirmed boundary presses should not arm a transition")
+  assert_eq(#messages, 0,
+    "Unconfirmed boundary presses should not notify")
+  vim.notify = original_notify
+end
+
+do
   local fake = {
     file_queue = { entries = { { path = "one" }, { path = "two" }, { path = "three" } }, index = 2 },
     file_queue_index = 2,
