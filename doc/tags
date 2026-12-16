@@ -89,6 +89,7 @@ diffbandit-gf	diffbandit.txt	/*diffbandit-gf*
 diffbandit-git	diffbandit.txt	/*diffbandit-git*
 diffbandit-gzg	diffbandit.txt	/*diffbandit-gzg*
 diffbandit-gzp	diffbandit.txt	/*diffbandit-gzp*
+diffbandit-hg	diffbandit.txt	/*diffbandit-hg*
 diffbandit-hunk-actions	diffbandit.txt	/*diffbandit-hunk-actions*
 diffbandit-installation	diffbandit.txt	/*diffbandit-installation*
 diffbandit-jj	diffbandit.txt	/*diffbandit-jj*

@@ -5,6 +5,28 @@ local git_sources = require("diffbandit.git.sources")
 
 local M = {}
 
+M.CAPABILITIES = {
+  kind = "git",
+  label = "Git",
+  hunk_stage = true,
+  hunk_discard = true,
+  file_stage = true,
+  stashes = true,
+  reflog = true,
+  ops = false,
+  interactive_rebase = true,
+  cherry_pick = true,
+  revert = true,
+  reset = true,
+  jj_ops = false,
+  branch_delete = true,
+  branch_force_delete = true,
+  branch_merge = true,
+  branch_rebase = true,
+  branch_label = "branch",
+  remotes = true,
+}
+
 -- Subcommands that never change the index, refs, or worktree. Every other
 -- command bumps `generation`, which invalidates stage snapshots taken before
 -- it (see take_stage_snapshot).

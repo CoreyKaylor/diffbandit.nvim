@@ -26,6 +26,28 @@ local shared = git._shared
 
 local M = {}
 
+M.CAPABILITIES = {
+  kind = "jj",
+  label = "Jujutsu (jj)",
+  hunk_stage = true,
+  hunk_discard = true,
+  file_stage = true,
+  stashes = false,
+  reflog = false,
+  ops = true,
+  interactive_rebase = false,
+  cherry_pick = false,
+  revert = false,
+  reset = false,
+  jj_ops = true,
+  branch_delete = true,
+  branch_force_delete = false,
+  branch_merge = true,
+  branch_rebase = false,
+  branch_label = "bookmark",
+  remotes = true,
+}
+
 M.STAGE_REV = "@-"
 M.STAGE_BASE = "@--"
 

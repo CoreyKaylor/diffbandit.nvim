@@ -754,6 +754,10 @@ function M.stage(session)
   if capability_err then
     return false, capability_err
   end
+  local caps = git_mod.capabilities(ctx.queue or ctx.root)
+  if not caps.hunk_stage then
+    return false, "hunk staging is not supported in " .. (caps.label or "this") .. " repositories"
+  end
   local mode = ctx.opts.mode or "unstaged"
   if mode ~= "unstaged" and mode ~= "all" then
     return false, "stage hunk is only available in unstaged or all Git diffs"
@@ -775,6 +779,10 @@ function M.unstage(session)
   local capability_err = action_capability_error(ctx)
   if capability_err then
     return false, capability_err
+  end
+  local caps = git_mod.capabilities(ctx.queue or ctx.root)
+  if not caps.hunk_stage then
+    return false, "hunk staging is not supported in " .. (caps.label or "this") .. " repositories"
   end
   local mode = ctx.opts.mode or "unstaged"
   if mode ~= "staged" and mode ~= "all" then
@@ -829,6 +837,10 @@ function M.toggle_stage(session)
   local capability_err = action_capability_error(ctx)
   if capability_err then
     return false, capability_err
+  end
+  local caps = git_mod.capabilities(ctx.queue or ctx.root)
+  if not caps.hunk_stage then
+    return false, "hunk staging is not supported in " .. (caps.label or "this") .. " repositories"
   end
   local mode = ctx.opts.mode or "unstaged"
   if mode == "unstaged" then
@@ -1075,6 +1087,9 @@ function M.staged_chunk_states(session)
     return states
   end
   if action_capability_error(ctx) then
+    return states
+  end
+  if not git_mod.capabilities(ctx.queue or ctx.root).hunk_stage then
     return states
   end
   local mode = ctx.opts.mode or "unstaged"

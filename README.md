@@ -80,6 +80,11 @@ documents without distorting either one.
   (`:`) with change actions (`n`/`e`/`d`/`s`/`r`/`b`/`y`/`v`/`D`/`u`),
   bookmarks workspace, **Operation Log Time Machine** (`:DiffBandit ops` / `O`),
   and conflict resolution, plus `bin/diffbandit` as jj's merge and diff editor.
+- Scoped [Mercurial (hg)](https://www.mercurial-scm.org/) support: automatic
+  `.hg` workspace detection, working-copy diffs, file-level commit panel
+  selection & amend, log / commit DAG with `hg graft` (`y`) and `hg backout`
+  (`v`), branches/bookmarks browser, and 3-way merge conflict resolution
+  (`hg resolve`).
 - Optional native Rust core acceleration via [`diffbandit`](https://github.com/CoreyKaylor/diffbandit)
   (`libdiffbandit_ffi`) for diffing, word emphasis, simple merge resolution,
   pixel minimaps, and commit/fork graphs, with an automatic 100% pure-Lua
@@ -514,6 +519,33 @@ Current limits:
   `jj resolve`.
 - When `@` is a merge commit, the review lists only its conflicts.
 
+## Mercurial (hg)
+
+In a Mercurial repository (`.hg` directory with `hg` on `PATH`), DiffBandit
+automatically routes the review, commit panel, log, branches/bookmarks, and
+3-way merge views to the Mercurial backend. Set `vcs.prefer = "hg"` to force it.
+
+Supported in Mercurial workspaces:
+- **Working-copy & revision diffs** (`:DiffBandit diff`, `commit`, `show`, `compare`)
+  with rename tracking (`hg status -C`).
+- **Commit panel** with file-level selection (`<Space>` selects files for the
+  next `hg commit`, automatically running `hg add` on selected untracked files;
+  `:w` commits selected files or all tracked changes if none are selected;
+  amend via `hg commit --amend`), worktree discard (`hg revert`), untracked
+  file deletion, and `.hgignore` append.
+- **Commit Log & DAG** (`:DiffBandit log`) with commit detail inspector,
+  `hg graft` (`y`), and `hg backout` (`v`).
+- **Branches & Bookmarks** (`:DiffBandit branches`) with `hg update`,
+  `hg bookmark`, `hg merge`, `hg pull`, and `hg push`.
+- **3-way merge conflicts**: `hg resolve --list` entries open the 3-way merge
+  view using `ancestor(p1(), p2())`, `p1()`, and `p2()`; saving writes the
+  working tree and runs `hg resolve -m`.
+
+Current limits:
+- Hunk-level staging is not supported in Mercurial (since `hg` has no Git-style
+  index); discarding individual hunks back into the working tree works normally.
+- Git-only workspaces (`stashes`, `reflog`, interactive `rebase`) are disabled.
+
 ## Default Keys
 
 Press `g?` in any DiffBandit window to see its keys. The list comes from
@@ -765,7 +797,7 @@ require("diffbandit").setup({
     open_file_cmd = "tabedit",
   },
   vcs = {
-    prefer = "auto", -- "auto" (jj in jj workspaces), "git", or "jj"
+    prefer = "auto", -- "auto" (jj / hg / git), "git", "jj", or "hg"
   },
   jj = {
     default_mode = "unstaged", -- or "all"

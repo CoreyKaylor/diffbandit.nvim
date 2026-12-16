@@ -17,6 +17,7 @@ CONTENTS                                                     *diffbandit*
  12. Lua API                                       |diffbandit-lua-api|
  13. Testing                                       |diffbandit-testing|
  14. Jujutsu (jj)                                  |diffbandit-jj|
+ 15. Mercurial (hg)                                |diffbandit-hg|
  15. Events                                        |diffbandit-events|
 
 ==============================================================================
@@ -1172,5 +1173,30 @@ Merge and diff editor for `jj resolve`, `jj split`, `jj squash -i`:
 <
 Conflicts with more than two sides, or that involve a deletion, are left to
 `jj resolve`. When @ is a merge commit the review lists only its conflicts.
+
+==============================================================================
+MERCURIAL (HG)                                                *diffbandit-hg*
+
+In a Mercurial repository (`.hg` with `hg` on PATH), the diff, commit panel,
+log, branches/bookmarks, and 3-way merge views switch to the Mercurial backend
+automatically (`vcs.prefer = "hg"` forces it).
+
+Supported workflows:
+  working-copy diff   `hg status -C` against `.` (including renames/untracked)
+  commit panel        <Space> selects/deselects files for `hg commit` (running
+                      `hg add` on selected untracked files); :w commits
+                      selected files or all tracked changes; amend uses
+                      `hg commit --amend`; discard uses `hg revert`; ignore
+                      appends to `.hgignore`
+  log & history       `hg log` DAG, commit review, `hg graft` (y), `hg backout` (v)
+  branches/bookmarks  `hg bookmarks` and `hg branches`, `hg update`, `hg merge`,
+                      `hg pull` / `hg push`
+  3-way merge         `hg resolve --list` opens the 3-way resolver against
+                      `ancestor(p1(), p2())`, `p1()`, and `p2()`; resolving
+                      writes the file and runs `hg resolve -m`
+
+Limits: hunk-level staging is not supported in Mercurial (hunk discard to the
+working tree works normally), and Git-only workspaces (stashes, reflog,
+interactive rebase) are disabled.
 
  vim:tw=78:ts=8:ft=help:norl:

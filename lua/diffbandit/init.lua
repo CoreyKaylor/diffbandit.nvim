@@ -1094,8 +1094,12 @@ function M.git_reflog(opts)
   local config = state.get_config()
   ensure_highlights(config)
   local root = git_mod.root(opts)
-  if root and git_mod.kind_for_path(root) == "jj" then
-    return M.jj_ops(opts)
+  local caps = root and git_mod.capabilities(root) or nil
+  if caps and not caps.reflog then
+    if caps.ops then
+      return M.jj_ops(opts)
+    end
+    return nil, "Reflog is not supported in " .. (caps.label or "this") .. " repositories"
   end
   local existing = root and find_open_view("reflog", root) or nil
   if existing and type(existing.focus) == "function" then
@@ -1144,8 +1148,12 @@ function M.git_stashes(opts)
   local config = state.get_config()
   ensure_highlights(config)
   local root = git_mod.root(opts)
-  if root and git_mod.kind_for_path(root) == "jj" then
-    return M.jj_ops(opts)
+  local caps = root and git_mod.capabilities(root) or nil
+  if caps and not caps.stashes then
+    if caps.ops then
+      return M.jj_ops(opts)
+    end
+    return nil, "Stashes are not supported in " .. (caps.label or "this") .. " repositories"
   end
   local existing = root and find_open_view("stashes", root) or nil
   if existing and type(existing.focus) == "function" then
@@ -1295,6 +1303,11 @@ function M.git_rebase(base, opts)
   opts = opts or {}
   local config = state.get_config()
   ensure_highlights(config)
+  local root = git_mod.root(opts)
+  local caps = root and git_mod.capabilities(root) or nil
+  if caps and not caps.interactive_rebase then
+    return nil, "Interactive rebase is not supported in " .. (caps.label or "this") .. " repositories"
+  end
   local rebase_opts = vim.tbl_extend("force", {}, opts, { base = base or opts.base })
   return git_workflows.open_rebase(config, rebase_opts, {
     open_commit = function(rev, open_opts)

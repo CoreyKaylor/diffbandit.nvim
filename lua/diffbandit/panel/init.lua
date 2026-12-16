@@ -1788,6 +1788,7 @@ function M.setup_keymaps(session)
   local amend_code = key_code(keys.toggle_amend)
   local amend_in_list = amend_code ~= key_code(keys.toggle_stage)
     and amend_code ~= key_code(config_mod.defaults().git.panel.keys.toggle_amend)
+  local vcs_caps = has_vcs_root and git.capabilities(session.file_queue or vcs_root) or nil
 
   -- section/desc label each mapping for the help window (util/keyhelp).
   local specs = {
@@ -1833,11 +1834,11 @@ function M.setup_keymaps(session)
     { buf = "nav", lhs = keys.open_branches, fn = open_workspace("git_branches"),
       when = has_vcs_root, section = "Workspaces", desc = "Open Branches workspace" },
     { buf = "nav", lhs = keys.open_stashes, fn = open_workspace("git_stashes"),
-      when = has_vcs_root, section = "Workspaces", desc = "Open Stashes workspace" },
+      when = has_vcs_root and vcs_caps and (vcs_caps.stashes or vcs_caps.ops), section = "Workspaces", desc = "Open Stashes workspace" },
     { buf = "nav", lhs = "O", fn = open_workspace("git_reflog"),
-      when = has_vcs_root, section = "Workspaces", desc = "Open Reflog / Operation Log Time Machine" },
+      when = has_vcs_root and vcs_caps and (vcs_caps.reflog or vcs_caps.ops), section = "Workspaces", desc = "Open Reflog / Operation Log Time Machine" },
     { buf = "nav", lhs = keys.stash_push, fn = quick_stash,
-      when = has_vcs_root and not review, section = "Staging and actions", desc = "Stash working-tree changes (with untracked)" },
+      when = has_vcs_root and vcs_caps and vcs_caps.stashes and not review, section = "Staging and actions", desc = "Stash working-tree changes (with untracked)" },
     { buf = "nav", lhs = "gc", fn = run_operation_action("continue"),
       when = has_vcs_root and not review, section = "Operation", desc = "Continue in-progress rebase / cherry-pick / revert / merge" },
     { buf = "nav", lhs = "gs", fn = run_operation_action("skip"),

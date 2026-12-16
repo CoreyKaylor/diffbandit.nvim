@@ -86,7 +86,7 @@ function M.open(config, opts, callbacks)
   if not root then
     return nil, root_err
   end
-  if git.kind_for_path(root) ~= "jj" then
+  if not git.capabilities(root).ops then
     return nil, "Operation Log is only available in Jujutsu (jj) repositories"
   end
   local ops, err = git.list_ops(root, opts.limit or 200)

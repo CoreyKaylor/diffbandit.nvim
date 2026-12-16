@@ -149,8 +149,8 @@ local defaults = {
     on_request_next_file = nil,
   },
   vcs = {
-    -- "auto": jj when the repository has a .jj workspace (and jj is
-    -- installed), git otherwise. "git" / "jj" force a backend.
+    -- "auto": detects .jj (when jj is installed), .hg (when hg is installed),
+    -- or git. "git" / "jj" / "hg" force a backend.
     prefer = "auto",
   },
   jj = {

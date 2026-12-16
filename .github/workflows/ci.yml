@@ -34,7 +34,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y git tmux
+          sudo apt-get install -y git tmux mercurial
 
       - name: Install jj
         env:

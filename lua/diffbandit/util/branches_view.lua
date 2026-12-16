@@ -853,7 +853,7 @@ function M.open(config, opts, callbacks)
     end
   end
 
-  local is_jj = git.kind_for_path(view.root) == "jj"
+  local caps = git.capabilities(view.root)
 
   local function jj_edit_selected()
     local branch = branch_at_cursor()
@@ -1256,10 +1256,12 @@ function M.open(config, opts, callbacks)
         view.set_filter("")
       end
     end, map_opts(buf, "Branches", "Clear active branch filter"))
-    vim.keymap.set("n", "<Space>", checkout_selected, map_opts(buf, "Branches", "Checkout selected branch in-place"))
-    vim.keymap.set("n", "n", create_branch_prompt, map_opts(buf, "Branches", "Create and checkout a new branch"))
-    vim.keymap.set("n", "d", function() delete_selected(false) end, map_opts(buf, "Branches", is_jj and "Delete bookmark" or "Delete branch (-d)"))
-    if is_jj then
+    vim.keymap.set("n", "<Space>", checkout_selected, map_opts(buf, "Branches", "Checkout selected " .. (caps.branch_label or "branch") .. " in-place"))
+    vim.keymap.set("n", "n", create_branch_prompt, map_opts(buf, "Branches", "Create a new " .. (caps.branch_label or "branch")))
+    if caps.branch_delete then
+      vim.keymap.set("n", "d", function() delete_selected(false) end, map_opts(buf, "Branches", "Delete " .. (caps.branch_label or "branch")))
+    end
+    if caps.jj_ops then
       vim.keymap.set("n", "D", jj_forget_selected, map_opts(buf, "jj", "Forget bookmark (jj bookmark forget)"))
       vim.keymap.set("n", "e", jj_edit_selected, map_opts(buf, "jj", "Edit bookmark change (jj edit)"))
       vim.keymap.set("n", "m", jj_set_bookmark_selected, map_opts(buf, "jj", "Move/set bookmark to @ or @-"))
@@ -1268,13 +1270,21 @@ function M.open(config, opts, callbacks)
       vim.keymap.set("n", "r", jj_rebase_onto_selected, map_opts(buf, "jj", "Rebase onto selected bookmark"))
       vim.keymap.set("n", "u", jj_undo_now, map_opts(buf, "jj", "Undo last jj operation (jj undo)"))
     else
-      vim.keymap.set("n", "D", function() delete_selected(true) end, map_opts(buf, "Branches", "Force delete branch (-D)"))
-      vim.keymap.set("n", "m", merge_selected, map_opts(buf, "Branches", "Merge selected branch into current branch"))
-      vim.keymap.set("n", "r", rebase_onto_selected, map_opts(buf, "Rebase", "Rebase current branch onto selected branch (interactive or standard)"))
+      if caps.branch_force_delete then
+        vim.keymap.set("n", "D", function() delete_selected(true) end, map_opts(buf, "Branches", "Force delete branch (-D)"))
+      end
+      if caps.branch_merge then
+        vim.keymap.set("n", "m", merge_selected, map_opts(buf, "Branches", "Merge selected " .. (caps.branch_label or "branch") .. " into current"))
+      end
+      if caps.branch_rebase then
+        vim.keymap.set("n", "r", rebase_onto_selected, map_opts(buf, "Rebase", "Rebase current branch onto selected branch (interactive or standard)"))
+      end
     end
-    vim.keymap.set("n", "f", run_fetch, map_opts(buf, "Remote", "Fetch all remotes (--prune)"))
-    vim.keymap.set("n", "p", run_pull, map_opts(buf, "Remote", "Pull current branch (--ff-only)"))
-    vim.keymap.set("n", "P", run_push, map_opts(buf, "Remote", "Push current branch"))
+    if caps.remotes then
+      vim.keymap.set("n", "f", run_fetch, map_opts(buf, "Remote", "Fetch from remote"))
+      vim.keymap.set("n", "p", run_pull, map_opts(buf, "Remote", "Pull current branch"))
+      vim.keymap.set("n", "P", run_push, map_opts(buf, "Remote", "Push current branch"))
+    end
     if callbacks.open_log then
       vim.keymap.set("n", "L", function()
         callbacks.open_log({
@@ -1286,7 +1296,7 @@ function M.open(config, opts, callbacks)
         })
       end, map_opts(buf, "Workspaces", "Open Commit Log workspace"))
     end
-    if callbacks.open_stashes then
+    if (caps.stashes or caps.ops) and callbacks.open_stashes then
       vim.keymap.set("n", "S", function()
         callbacks.open_stashes({
           root = view.root,
@@ -1295,7 +1305,7 @@ function M.open(config, opts, callbacks)
         })
       end, map_opts(buf, "Workspaces", "Open Stashes workspace"))
     end
-    if callbacks.open_reflog then
+    if (caps.reflog or caps.ops) and callbacks.open_reflog then
       vim.keymap.set("n", "O", function()
         callbacks.open_reflog({
           root = view.root,

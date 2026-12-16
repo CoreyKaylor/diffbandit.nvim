@@ -1026,7 +1026,7 @@ function M.open(config, opts, callbacks)
     end)
   end
 
-  local is_jj = git.kind_for_path(root) == "jj"
+  local caps = git.capabilities(root)
 
   local function finish_history_op(ok, msg, conflicted)
     if not ok then
@@ -1424,7 +1424,7 @@ function M.open(config, opts, callbacks)
         browser.set_filter("")
       end
     end, map_opts(buf, "Log", "Clear active commit filter"))
-    if is_jj then
+    if caps.jj_ops then
       vim.keymap.set("n", ":", jj_prompt_revset, map_opts(buf, "jj", "Set custom jj revset expression"))
       vim.keymap.set("n", "n", jj_new_at_cursor, map_opts(buf, "jj", "New change (on / before / after / merge)"))
       vim.keymap.set("n", "e", jj_edit_at_cursor, map_opts(buf, "jj", "Edit selected change (opens 3-way merge on conflict)"))
@@ -1439,19 +1439,19 @@ function M.open(config, opts, callbacks)
       vim.keymap.set("n", "b", jj_bookmark_at_cursor, map_opts(buf, "jj", "Set or create bookmark at change"))
       vim.keymap.set("n", "u", jj_undo_now, map_opts(buf, "jj", "Undo last jj operation (jj undo)"))
     else
-      if keys.cherry_pick ~= false then
+      if caps.cherry_pick and keys.cherry_pick ~= false then
         vim.keymap.set("n", keys.cherry_pick or "y", cherry_pick_at_cursor,
           map_opts(buf, "History", "Cherry-pick selected commit onto current branch"))
       end
-      if keys.revert ~= false then
+      if caps.revert and keys.revert ~= false then
         vim.keymap.set("n", keys.revert or "v", revert_at_cursor,
           map_opts(buf, "History", "Revert selected commit"))
       end
-      if keys.reset ~= false then
+      if caps.reset and keys.reset ~= false then
         vim.keymap.set("n", keys.reset or "X", reset_at_cursor,
           map_opts(buf, "History", "Reset current branch to selected commit (soft/mixed/hard)"))
       end
-      if callbacks.open_rebase and keys.interactive_rebase ~= false then
+      if caps.interactive_rebase and callbacks.open_rebase and keys.interactive_rebase ~= false then
         vim.keymap.set("n", keys.interactive_rebase or "i", rebase_from_cursor,
           map_opts(buf, "Rebase", "Interactive rebase from selected commit to HEAD"))
       end
@@ -1465,7 +1465,7 @@ function M.open(config, opts, callbacks)
         })
       end, map_opts(buf, "Workspaces", "Open Branches workspace"))
     end
-    if callbacks.open_stashes then
+    if (caps.stashes or caps.ops) and callbacks.open_stashes then
       vim.keymap.set("n", keys.open_stashes or "S", function()
         callbacks.open_stashes({
           root = root,
@@ -1474,7 +1474,7 @@ function M.open(config, opts, callbacks)
         })
       end, map_opts(buf, "Workspaces", "Open Stashes workspace"))
     end
-    if callbacks.open_reflog then
+    if (caps.reflog or caps.ops) and callbacks.open_reflog then
       vim.keymap.set("n", "O", function()
         callbacks.open_reflog({
           root = root,

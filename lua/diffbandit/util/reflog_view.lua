@@ -177,8 +177,12 @@ function M.open(config, opts, callbacks)
   if not root then
     return nil, root_err
   end
-  if git.kind_for_path(root) == "jj" then
-    return nil, "use :DiffBandit ops for Jujutsu Operation Log"
+  local caps = git.capabilities(root)
+  if not caps.reflog then
+    if caps.ops then
+      return nil, "use :DiffBandit ops for Jujutsu Operation Log"
+    end
+    return nil, "Reflog is not supported in " .. (caps.label or "this") .. " repositories"
   end
   local entries, err = git.list_reflog(root, opts.limit or 250)
   if not entries then

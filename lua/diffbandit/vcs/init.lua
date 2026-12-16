@@ -13,7 +13,16 @@ local M = {}
 local backend_modules = {
   git = "diffbandit.git",
   jj = "diffbandit.jj",
+  hg = "diffbandit.hg",
 }
+
+local function has_hg()
+  local bin = vim.env.DIFFBANDIT_HG_BIN
+  if bin and bin ~= "" then
+    return vim.fn.executable(bin) == 1
+  end
+  return vim.fn.executable("hg") == 1
+end
 
 local uv = vim.uv or vim.loop
 
@@ -35,9 +44,9 @@ local function start_dir(path)
   return vim.fn.fnamemodify(expanded, ":h")
 end
 
--- Returns "jj" plus the workspace root when the nearest repository marker is
--- a jj workspace (colocated repos have both .jj and .git; jj wins unless
--- vcs.prefer = "git"), otherwise "git" (root resolved later by git itself).
+-- Returns "jj" or "hg" plus the workspace root when the nearest repository
+-- marker matches (colocated .jj + .git prefers jj unless vcs.prefer = "git"),
+-- otherwise "git" (root resolved later by git itself).
 function M.detect(path)
   local mode = prefer()
   if mode == "git" then
@@ -45,13 +54,19 @@ function M.detect(path)
   end
   local dir = start_dir(path)
   while dir and dir ~= "" do
-    if vim.fn.isdirectory(dir .. "/.jj") == 1 then
+    if mode ~= "hg" and vim.fn.isdirectory(dir .. "/.jj") == 1 then
       if mode == "jj" or vim.fn.executable("jj") == 1 then
         return "jj", dir
       end
       return "git", nil
     end
-    if mode ~= "jj" and uv.fs_stat(dir .. "/.git") then
+    if mode ~= "jj" and vim.fn.isdirectory(dir .. "/.hg") == 1 then
+      if mode == "hg" or has_hg() then
+        return "hg", dir
+      end
+      return "git", nil
+    end
+    if mode ~= "jj" and mode ~= "hg" and uv.fs_stat(dir .. "/.git") then
       return "git", nil
     end
     local parent = vim.fn.fnamemodify(dir, ":h")
@@ -62,6 +77,9 @@ function M.detect(path)
   end
   if mode == "jj" then
     return "jj", nil
+  end
+  if mode == "hg" then
+    return "hg", nil
   end
   return "git", nil
 end
@@ -86,9 +104,26 @@ function M.for_queue(queue)
   return M.backend(queue and queue.vcs or "git")
 end
 
+-- Capability descriptor for a backend kind ("git" | "jj" | "hg"), a queue
+-- table, or a repository path. Views consult this table instead of branching
+-- on concrete backend names.
+function M.capabilities(target)
+  local backend
+  if type(target) == "table" and target.vcs then
+    backend = M.for_queue(target)
+  elseif type(target) == "string" and backend_modules[target] then
+    backend = M.backend(target)
+  elseif type(target) == "string" then
+    backend = M.for_path(target)
+  else
+    backend = M.backend("git")
+  end
+  return backend.CAPABILITIES or M.backend("git").CAPABILITIES
+end
+
 -- The "nothing to review" sentinel each backend's queue() returns.
 function M.is_no_changes(err)
-  return err == "no git changes" or err == "no jj changes"
+  return err == "no git changes" or err == "no jj changes" or err == "no hg changes"
 end
 
 -- True for queues built by any backend (git or jj).
