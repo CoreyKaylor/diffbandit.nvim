@@ -2836,7 +2836,8 @@ function Session:confirm_file_boundary(direction)
   end
 
   local pending = self.pending_file_boundary
-  if pending and pending.direction == direction and pending.file_index == current then
+  local confirm = config_mod.section(self.config, "navigation").confirm_file_boundary ~= false
+  if not confirm or (pending and pending.direction == direction and pending.file_index == current) then
     self:reset_pending_file_boundary()
     self:goto_queue_file(target, "top")
     return true

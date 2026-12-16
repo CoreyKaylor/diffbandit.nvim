@@ -480,7 +480,8 @@ panel or the Git log dock, they always step from the active hunk.
 
 At a file boundary, |diffbandit-]c| and |diffbandit-[c| first notify that the
 next press will move to the next or previous file. This keeps file navigation
-deliberate while reviewing a Git queue.
+deliberate while reviewing a Git queue. Set `navigation.confirm_file_boundary`
+to false to move on the first press instead.
 
 ==============================================================================
 FOLDER DIFF                                      *diffbandit-folder-diff*
