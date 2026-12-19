@@ -780,6 +780,62 @@ do
   review:close()
 end
 
+do
+  local diffbandit = require("diffbandit")
+  local git_cfg = require("diffbandit.state").get_config().git
+  local saved_staging = git_cfg.show_staging_controls
+  git_cfg.show_staging_controls = false
+  local repo = make_git_repo()
+  write_repo_file(repo, "a.txt", { "one" })
+  commit_baseline(repo)
+  write_repo_file(repo, "a.txt", { "two" })
+  git_test_command({ "commit", "-qam", "change a" }, repo)
+  write_repo_file(repo, "a.txt", { "three" })
+
+  local session = assert(diffbandit.git_panel({ root = repo }))
+  local panel = session.panel
+  assert_eq(vim.api.nvim_win_is_valid(panel.nav_win), true, "the file list stays open")
+  assert_eq(panel.commit_win, nil, "the commit editor has no window")
+  assert_eq(panel.commit_buf, nil, "the commit editor has no buffer")
+  assert_eq(session.right_stage_marker_width, 0, "no hunk staging column")
+  assert_eq(buffer_keymap_callback(panel.nav_buf, "n", "<Space>"), nil, "no file staging shortcut")
+  assert_eq(buffer_keymap_callback(panel.nav_buf, "n", "cc"), nil, "no commit editor shortcut")
+  assert_eq(buffer_keymap_callback(session.right_buf, "n", "<Space>"), nil, "no hunk staging shortcut")
+  assert_eq(buffer_keymap_callback(session.right_buf, "n", "<<"), nil, "no copy-to-index shortcut")
+  assert_eq(type(buffer_keymap_callback(session.right_buf, "n", ">>")), "function", "copy to worktree stays mapped")
+  local actions = require("diffbandit.panel").file_actions_for_entry(session, session.file_queue.entries[1], "unstaged")
+  assert_eq(#actions, 1, "the file actions menu has no staging action")
+  assert_eq(actions[1].id, "discard_worktree", "the file actions menu keeps discard")
+  assert_eq(require("diffbandit.util.status").build(session).center:find("staged", 1, true), nil,
+    "the center header omits the staged count")
+  assert(session:toggle_commit_panel())
+  assert(session:toggle_commit_panel())
+  assert_eq(vim.api.nvim_win_is_valid(panel.nav_win), true, "the file list reopens")
+  assert_eq(panel.commit_win, nil, "reopening does not restore the commit editor")
+  session:close()
+
+  local review = assert(diffbandit.git_commit("HEAD", { root = repo }))
+  assert_eq(vim.api.nvim_win_is_valid(review.panel.commit_win), true, "historical reviews keep commit details")
+  review:close()
+  local standalone = assert(diffbandit.commit_panel({ root = repo }))
+  assert_eq(vim.api.nvim_win_is_valid(standalone.panel.nav_win), true, "the standalone file list stays open")
+  assert_eq(standalone.panel.commit_win, nil, "the standalone file list has no commit editor")
+  standalone:close()
+  git_test_command({ "add", "a.txt" }, repo)
+  local staged = assert(diffbandit.git_panel({ root = repo, mode = "staged" }))
+  local file_actions = require("diffbandit.panel").file_actions_for_entry
+  assert_eq(#file_actions(staged, staged.file_queue.entries[1]), 0, "no unstage action on staged files")
+  assert_eq(buffer_keymap_callback(staged.right_buf, "n", ">>"), nil, "no copy to the staged index")
+  staged:close()
+  write_repo_file(repo, "a.txt", { "four" })
+  local partial = assert(diffbandit.git_panel({ root = repo }))
+  local available = file_actions(partial, partial.file_queue.entries[1])
+  assert_eq(#available, 1, "partially staged files omit unstage")
+  assert_eq(available[1].id, "discard_worktree", "discard still targets only unstaged edits")
+  partial:close()
+  git_cfg.show_staging_controls = saved_staging
+end
+
 -- Log rows: compact ages, refs, and change counts that load after the list.
 do
   local log_view = require("diffbandit.util.log_view")

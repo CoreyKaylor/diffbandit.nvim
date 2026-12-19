@@ -118,7 +118,7 @@ local function row_for_entry(session, entry, index, width, opts)
     right_badge = badge
   elseif entry_kind(entry) == "unmerged" then
     prefix = string.format("  %s! %s ", indent, status_icon(session, entry))
-  elseif is_review_panel(session) then
+  elseif is_review_panel(session) or not config_mod.staging_enabled(session.config) then
     prefix = string.format("  %s%s ", indent, status_icon(session, entry))
   else
     prefix = string.format("  %s%s %s ", indent, stage_symbol(session, state), status_icon(session, entry))
@@ -638,7 +638,7 @@ function M.refresh_stage_states(session)
   if not panel then
     return {}
   end
-  if is_review_panel(session) then
+  if is_review_panel(session) or not config_mod.staging_enabled(session.config) then
     panel.stage_states = {}
     return panel.stage_states
   end
@@ -796,7 +796,7 @@ local function file_actions_for_entry(session, entry, state)
   end
   local actions = {}
   local kind = entry_kind(entry)
-  local can_stage = kind ~= "unmerged"
+  local can_stage = kind ~= "unmerged" and config_mod.staging_enabled(session.config)
   if can_stage then
     if state == "staged" or state == "partial" then
       actions[#actions + 1] = { id = "unstage", label = "Unstage file", action = "unstage" }
@@ -1562,7 +1562,7 @@ function M.show_key_help(session)
       title = "Commit",
       rows = { { keys = ":w", desc = "Commit staged changes with this message" } },
     }
-  elseif not is_review_panel(session) then
+  elseif not is_review_panel(session) and config_mod.staging_enabled(session.config) then
     local rows = staged_indicator_notes(session)
     if #rows > 0 then
       notes[#notes + 1] = { title = "File list", rows = rows }
@@ -1635,6 +1635,7 @@ function M.setup_keymaps(session)
   local keys = panel_config(session).keys or {}
   local file_keys = config_mod.section((session or {}).config, "git", "file_keys")
   local review = is_review_panel(session)
+  local show_staging = config_mod.staging_enabled(session.config)
   local has_queue = session.file_queue ~= nil
   local log_keys = config_mod.section((session or {}).config, "git", "log_keys")
   local has_log = review and session.file_queue ~= nil and session.file_queue.log_walk ~= nil
@@ -1818,14 +1819,15 @@ function M.setup_keymaps(session)
       section = "Scroll", desc = "Scroll the diff down half a page" },
     { buf = "nav", lhs = keys.scroll_diff_up, fn = scroll_diff("up"), when = can_scroll,
       section = "Scroll", desc = "Scroll the diff up half a page" },
-    { buf = "nav", lhs = keys.toggle_stage, fn = function() M.toggle_stage(session) end,
+    { buf = "nav", lhs = keys.toggle_stage, fn = function() M.toggle_stage(session) end, when = show_staging,
       section = "Staging and actions", desc = "Stage or unstage the selected file" },
     { buf = "nav", lhs = keys.file_actions, fn = function() M.open_file_actions(session) end, when = not review,
       section = "Staging and actions", desc = "File actions (discard, delete, ignore, ...)" },
-    { buf = "nav", lhs = keys.focus_commit, fn = function() M.focus_commit(session) end,
+    { buf = "nav", lhs = keys.focus_commit, fn = function() M.focus_commit(session) end, when = review or show_staging,
       section = "Commit", desc = review and "Focus the review details" or "Write the commit message" },
-    { buf = "nav", lhs = keys.commit, fn = commit, when = not review, section = "Commit", desc = "Commit staged changes" },
-    { buf = "nav", lhs = keys.toggle_amend, fn = toggle_amend, when = amend_in_list and not review,
+    { buf = "nav", lhs = keys.commit, fn = commit, when = not review and show_staging,
+      section = "Commit", desc = "Commit staged changes" },
+    { buf = "nav", lhs = keys.toggle_amend, fn = toggle_amend, when = amend_in_list and not review and show_staging,
       section = "Commit", desc = "Toggle amend mode" },
     { buf = "nav", lhs = keys.refresh, fn = function() session:refresh_git_queue() end, section = "Panel", desc = "Refresh the file list" },
     { buf = "nav", lhs = keys.open_log, fn = open_workspace("git_log", { all = true, tab = true }),

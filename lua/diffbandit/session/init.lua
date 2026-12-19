@@ -85,8 +85,16 @@ local function prepare_editable_side(source, defer)
   end
 end
 
-local function git_action_markers_enabled(queue, index)
-  if not is_git_queue(queue) then
+local function displayed_staged_chunks(session)
+  if not config_mod.staging_enabled(session.config) then
+    return {}
+  end
+  return actions.staged_chunk_states(session)
+end
+
+local function git_action_markers_enabled(session)
+  local queue, index = session.file_queue, session.file_queue_index
+  if not is_git_queue(queue) or not config_mod.staging_enabled(session.config) then
     return false
   end
   local entry = queue.entries and queue.entries[index or queue.index or 1]
@@ -133,7 +141,7 @@ end
 local function assign_pane_metrics(self, sources, view)
   self.left_number_width = display_number_width(sources.left)
   self.right_number_width = display_number_width(sources.right)
-  self.stage_marker_width = git_action_markers_enabled(self.file_queue, self.file_queue_index) and 1 or 0
+  self.stage_marker_width = git_action_markers_enabled(self) and 1 or 0
   self.left_stage_marker_width = 0
   self.right_stage_marker_width = self.stage_marker_width
   self.left_number_pane_width = ui.number_pane_width(self.left_number_width) + self.left_stage_marker_width
@@ -185,7 +193,7 @@ function Session.start(sources, config, opts)
   if model.base_paths then
     self.base_paths_cache = model.base_paths
   end
-  self.staged_chunk_states = actions.staged_chunk_states(self)
+  self.staged_chunk_states = displayed_staged_chunks(self)
   self.status_enabled = status.enabled(self.config)
   self.panel_enabled = opts.panel == true
   self.panel_mode = opts.panel_mode or "commit"
@@ -801,6 +809,13 @@ function Session:setup_keymaps()
   local panel_keys = config_mod.section(self.config, "git", "panel", "keys")
   local action_keys = ((self.config.actions or {}).keys or {})
   local is_git = self.file_queue and self.file_queue.kind == "git"
+  local show_staging = config_mod.staging_enabled(self.config)
+  local can_apply_left, can_apply_right = true, true
+  if is_git and not show_staging then
+    -- Keep discard available for worktree changes.
+    can_apply_left = (self.file_queue.opts or {}).mode ~= "staged"
+    can_apply_right = false
+  end
 
   local function buffer_maps(buf)
     if navigation.help_key then
@@ -875,17 +890,17 @@ function Session:setup_keymaps()
         self:toggle_log_dock()
       end, "Commits", "Show or hide the Git log")
     end
-    if action_keys.toggle_stage then
+    if show_staging and action_keys.toggle_stage then
       action_map(buf, action_keys.toggle_stage, "DiffBanditToggleStageHunk", function()
         self:toggle_stage_hunk()
       end, "Stage or unstage the active hunk")
     end
-    if action_keys.apply_left then
+    if can_apply_left and action_keys.apply_left then
       action_map(buf, action_keys.apply_left, "DiffBanditApplyLeftHunk", function()
         self:apply_left_hunk()
       end, "Copy the left side of the hunk to the right")
     end
-    if action_keys.apply_right then
+    if can_apply_right and action_keys.apply_right then
       action_map(buf, action_keys.apply_right, "DiffBanditApplyRightHunk", function()
         self:apply_right_hunk()
       end, "Copy the right side of the hunk to the left")
@@ -983,7 +998,9 @@ function Session:key_help_notes()
     rows[#rows + 1] = { keys = "2/6", desc = "File 2 of 6 in the review" }
     rows[#rows + 1] = { keys = "h3/5", desc = "Hunk 3 of 5 (h-/5: cursor is between hunks)" }
     rows[#rows + 1] = { keys = "M A D R ??", desc = "Git status of this file (?? untracked)" }
-    rows[#rows + 1] = { keys = "1/5", desc = "Hunks of this file that are staged" }
+    if config_mod.staging_enabled(self.config) then
+      rows[#rows + 1] = { keys = "1/5", desc = "Hunks of this file that are staged" }
+    end
   elseif self.file_queue and self.file_queue.kind == "custom" then
     rows[#rows + 1] = { keys = "2/6", desc = "File 2 of 6 in the queue" }
     rows[#rows + 1] = { keys = "h3/5", desc = "Hunk 3 of 5 (h-/5: cursor is between hunks)" }
@@ -2083,7 +2100,7 @@ function Session:replace_sources(sources, opts)
   self.current_chunk = opts.chunk_position == "top" and 0 or (view.chunks[1] and 1 or 0)
   assign_pane_metrics(self, sources, view)
   self:reset_pending_file_boundary()
-  self.staged_chunk_states = actions.staged_chunk_states(self)
+  self.staged_chunk_states = displayed_staged_chunks(self)
 
   set_buffer_options(self.left_buf, {
     modifiable = new_left_active,
@@ -2582,10 +2599,13 @@ function Session:ensure_panel_buffers()
     return
   end
   local nav_buf = vim.api.nvim_create_buf(false, true)
-  local commit_buf = vim.api.nvim_create_buf(false, true)
   local nav_prefix = self.panel_mode == "review" and "diffbandit-review-" or "diffbandit-changes-"
   pcall(vim.api.nvim_buf_set_name, nav_buf, nav_prefix .. tostring(self.id))
-  pcall(vim.api.nvim_buf_set_name, commit_buf, "diffbandit-commit-" .. tostring(self.id))
+  local nav_only = self:panel_nav_only()
+  local commit_buf = not nav_only and vim.api.nvim_create_buf(false, true) or nil
+  if commit_buf then
+    pcall(vim.api.nvim_buf_set_name, commit_buf, "diffbandit-commit-" .. tostring(self.id))
+  end
   set_buffer_options(nav_buf, {
     buftype = "nofile",
     swapfile = false,
@@ -2605,7 +2625,12 @@ function Session:ensure_panel_buffers()
   self.panel.amend = self.panel.amend or false
   self.panel.mode = self.panel.mode or self.panel_mode or "commit"
   self.panel.details = self.panel.details or self.panel_details
-  self.panel.nav_only = self:docks_log()
+  self.panel.nav_only = nav_only
+end
+
+function Session:panel_nav_only()
+  local review = self.panel_mode == "review" or (((self.file_queue or {}).opts or {}).read_only == true)
+  return self:docks_log() or (not review and not config_mod.staging_enabled(self.config))
 end
 
 -- True for a review opened from a Git log with the dock enabled: the docked

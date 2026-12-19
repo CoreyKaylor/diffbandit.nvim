@@ -471,16 +471,20 @@ function Merge.start(data, config, opts)
   nvim.open_tab()
   self.tabpage = vim.api.nvim_get_current_tabpage()
   if self.panel_enabled then
+    local show_staging = config_mod.staging_enabled(config)
     self.panel = {
       nav_buf = make_buffer(nil, {}, { modifiable = false, bufhidden = "hide" }),
-      commit_buf = make_buffer("diffbandit-commit-" .. tostring(self.id), {}, {
-        buftype = "acwrite",
-        bufhidden = "hide",
-      }),
+      nav_only = not show_staging,
       message_lines = self.panel_message_lines or { "" },
       amend = self.panel_amend == true,
       visible = true,
     }
+    if show_staging then
+      self.panel.commit_buf = make_buffer("diffbandit-commit-" .. tostring(self.id), {}, {
+        buftype = "acwrite",
+        bufhidden = "hide",
+      })
+    end
     self.panel.nav_win = vim.api.nvim_get_current_win()
     vim.api.nvim_win_set_buf(self.panel.nav_win, self.panel.nav_buf)
     if self.status_enabled then
@@ -550,11 +554,13 @@ function Merge.start(data, config, opts)
   end
   if self.panel_enabled then
     local panel_config = config_mod.section(self.config, "git", "panel")
-    self.panel.commit_win = vim.api.nvim_open_win(self.panel.commit_buf, false, {
-      split = "below",
-      win = self.panel.nav_win,
-      height = panel_config.commit_height or 10,
-    })
+    if not self.panel.nav_only then
+      self.panel.commit_win = vim.api.nvim_open_win(self.panel.commit_buf, false, {
+        split = "below",
+        win = self.panel.nav_win,
+        height = panel_config.commit_height or 10,
+      })
+    end
     set_win_width(self.panel.nav_win, panel_config.width or 42)
     set_win_width(self.panel.commit_win, panel_config.width or 42)
   end
@@ -1134,11 +1140,14 @@ function Merge:open_panel_windows()
     nav_win = vim.api.nvim_get_current_win()
     vim.api.nvim_win_set_buf(nav_win, self.panel.nav_buf)
   end)
-  local commit_win = vim.api.nvim_open_win(self.panel.commit_buf, false, {
-    split = "below",
-    win = nav_win,
-    height = height,
-  })
+  local commit_win
+  if not self.panel.nav_only then
+    commit_win = vim.api.nvim_open_win(self.panel.commit_buf, false, {
+      split = "below",
+      win = nav_win,
+      height = height,
+    })
+  end
   self.panel.nav_win = nav_win
   self.panel.commit_win = commit_win
   self.panel.visible = true
