@@ -30,6 +30,8 @@ do
   local open_file = require("diffbandit.session.open_file")
   local open_key = config.navigation.open_file_key
   assert_eq(open_key, "gf", "the open-file key defaults to gf")
+  vim.opt.runtimepath:prepend(root)
+  vim.cmd.runtime("plugin/diffbandit.lua")
 
   local repo = make_git_repo()
   local base = {}
@@ -69,6 +71,26 @@ do
   -- Right pane: the working tree, so the cursor line opens as is.
   vim.api.nvim_set_current_win(session.right_win)
   vim.api.nvim_win_set_cursor(session.right_win, { 15, 3 })
+  vim.cmd("DiffBandit copy-reference a")
+  assert_eq(diffbandit.copy_reference(1, 0, "a"), false, "reject reversed worktree ranges")
+  assert_eq(diffbandit.copy_reference(1, vim.api.nvim_buf_line_count(0) + 1, "a"), false, "reject a missing endpoint")
+  local has, setreg = vim.fn.has, vim.fn.setreg
+  vim.fn.has = function(feature) return feature == "clipboard" and 0 or has(feature) end
+  local wrote = false
+  vim.fn.setreg = function() wrote = true; return 1 end
+  assert_eq(diffbandit.copy_reference(), false, "report missing clipboard support")
+  assert_eq(wrote, false, "do not write to an unavailable clipboard")
+  assert_eq(diffbandit.copy_reference(1, 1, "a"), false, "report register write failures")
+  vim.fn.has, vim.fn.setreg = has, setreg
+  assert_eq(vim.fn.getreg("a"), "a.txt:15", "a reference uses the displayed worktree line")
+  vim.api.nvim_set_current_win(session.left_win)
+  vim.cmd("5,7DiffBandit copy-reference a")
+  assert_eq(diffbandit.copy_reference(7, 5, "a"), false, "reject reversed historical ranges")
+  assert_eq(vim.fn.getreg("a"), "a.txt:5-7", "a range uses the source revision, not worktree lines")
+  local padding = #session.left.lines + 1
+  vim.cmd(padding .. "DiffBandit copy-reference a")
+  assert_eq(vim.fn.getreg("a"), "a.txt:5-7", "scroll padding does not overwrite the register")
+  vim.api.nvim_set_current_win(session.right_win)
   assert_eq(session:open_file(), true, "gf opens the file from the right pane")
   local tab = vim.api.nvim_get_current_tabpage()
   assert_ne(tab, diff_tab, "the file opens in a new tab")

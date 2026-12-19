@@ -391,6 +391,7 @@ local HELP_SECTIONS = {
       { ":DiffBandit hunk toggle|stage|unstage|discard", "Stage, unstage, toggle, or discard current hunk" },
       { ":[range]DiffBandit hunk apply-left|apply-right", "Apply hunk (or range) to opposite side" },
       { ":DiffBandit hunk apply-left-others|apply-right-others", "Apply to every hunk except the current one" },
+      { ":[range]DiffBandit copy-reference [register]", "Copy a source reference" },
       { ":DiffBandit undo", "Undo the last DiffBandit action for the current file" },
     },
   },
@@ -760,6 +761,16 @@ local SUBCOMMANDS = {
     desc = "Close the DiffBandit view in the current tab",
     run = function()
       diffbandit.close()
+    end,
+  },
+  ["copy-reference"] = {
+    desc = "Copy the source path and line range",
+    run = function(args, opts)
+      if #args > 1 or (args[1] and not args[1]:match('^[a-zA-Z0-9"+*]$')) then
+        nvim.notify_error("expected a single writable register", "DiffBandit copy-reference")
+        return
+      end
+      diffbandit.copy_reference(opts.line1, opts.line2, args[1])
     end,
   },
   undo = {

@@ -1529,6 +1529,46 @@ function Session:open_file_at_hunk()
   return open_file.open_at_hunk(self)
 end
 
+function Session:source_reference(first, last)
+  if first < 1 or last < first then
+    return nil
+  end
+  local win = vim.api.nvim_get_current_win()
+  local side = win == self.left_win and "left" or win == self.right_win and "right" or nil
+  local source = side and self[side]
+  if not source or source.empty_reason or source.binary_hex or source.git_binary_hex
+      or source.binary_hidden or source.git_binary_hidden then
+    return nil
+  end
+  local path = source.git_relpath or (source.path and vim.fn.fnamemodify(source.path, ":."))
+  if not path or path == "" then
+    return nil
+  end
+
+  if source.editable then
+    if last > vim.api.nvim_buf_line_count(0) then
+      return nil
+    end
+  else
+    local start_line, end_line
+    for _, meta in ipairs(self.view.line_meta) do
+      local row = meta[side .. "_index"]
+      if row == first then
+        start_line = meta[side .. "_line"]
+      end
+      if row == last then
+        end_line = meta[side .. "_line"]
+        break
+      end
+    end
+    if not (start_line and end_line) then
+      return nil
+    end
+    first, last = start_line, end_line
+  end
+  return path .. ":" .. (first == last and tostring(first) or (first .. "-" .. last))
+end
+
 function Session:goto_document_edge(edge)
   self:reset_pending_file_boundary()
   self.chunk_not_reached = false
