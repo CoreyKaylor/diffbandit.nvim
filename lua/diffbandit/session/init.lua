@@ -85,8 +85,16 @@ local function prepare_editable_side(source, defer)
   end
 end
 
-local function git_action_markers_enabled(queue, index)
-  if not is_git_queue(queue) then
+local function displayed_staged_chunks(session)
+  if not config_mod.staging_enabled(session.config) then
+    return {}
+  end
+  return actions.staged_chunk_states(session)
+end
+
+local function git_action_markers_enabled(session)
+  local queue, index = session.file_queue, session.file_queue_index
+  if not is_git_queue(queue) or not config_mod.staging_enabled(session.config) then
     return false
   end
   local entry = queue.entries and queue.entries[index or queue.index or 1]
@@ -133,8 +141,7 @@ end
 local function assign_pane_metrics(self, sources, view)
   self.left_number_width = display_number_width(sources.left)
   self.right_number_width = display_number_width(sources.right)
-  self.stage_marker_width = config_mod.staging_enabled(self.config)
-    and git_action_markers_enabled(self.file_queue, self.file_queue_index) and 1 or 0
+  self.stage_marker_width = git_action_markers_enabled(self) and 1 or 0
   self.left_stage_marker_width = 0
   self.right_stage_marker_width = self.stage_marker_width
   self.left_number_pane_width = ui.number_pane_width(self.left_number_width) + self.left_stage_marker_width
@@ -186,7 +193,7 @@ function Session.start(sources, config, opts)
   if model.base_paths then
     self.base_paths_cache = model.base_paths
   end
-  self.staged_chunk_states = config_mod.staging_enabled(self.config) and actions.staged_chunk_states(self) or {}
+  self.staged_chunk_states = displayed_staged_chunks(self)
   self.status_enabled = status.enabled(self.config)
   self.panel_enabled = opts.panel == true
   self.panel_mode = opts.panel_mode or "commit"
@@ -803,7 +810,12 @@ function Session:setup_keymaps()
   local action_keys = ((self.config.actions or {}).keys or {})
   local is_git = self.file_queue and self.file_queue.kind == "git"
   local show_staging = config_mod.staging_enabled(self.config)
-  local mode = is_git and (self.file_queue.opts or {}).mode or "unstaged"
+  local can_apply_left, can_apply_right = true, true
+  if is_git and not show_staging then
+    -- Keep discard available for worktree changes.
+    can_apply_left = (self.file_queue.opts or {}).mode ~= "staged"
+    can_apply_right = false
+  end
 
   local function buffer_maps(buf)
     if navigation.help_key then
@@ -883,12 +895,12 @@ function Session:setup_keymaps()
         self:toggle_stage_hunk()
       end, "Stage or unstage the active hunk")
     end
-    if action_keys.apply_left and (show_staging or not is_git or mode ~= "staged") then
+    if can_apply_left and action_keys.apply_left then
       action_map(buf, action_keys.apply_left, "DiffBanditApplyLeftHunk", function()
         self:apply_left_hunk()
       end, "Copy the left side of the hunk to the right")
     end
-    if action_keys.apply_right and (show_staging or not is_git) then
+    if can_apply_right and action_keys.apply_right then
       action_map(buf, action_keys.apply_right, "DiffBanditApplyRightHunk", function()
         self:apply_right_hunk()
       end, "Copy the right side of the hunk to the left")
@@ -2088,7 +2100,7 @@ function Session:replace_sources(sources, opts)
   self.current_chunk = opts.chunk_position == "top" and 0 or (view.chunks[1] and 1 or 0)
   assign_pane_metrics(self, sources, view)
   self:reset_pending_file_boundary()
-  self.staged_chunk_states = config_mod.staging_enabled(self.config) and actions.staged_chunk_states(self) or {}
+  self.staged_chunk_states = displayed_staged_chunks(self)
 
   set_buffer_options(self.left_buf, {
     modifiable = new_left_active,

@@ -475,14 +475,16 @@ function Merge.start(data, config, opts)
     self.panel = {
       nav_buf = make_buffer(nil, {}, { modifiable = false, bufhidden = "hide" }),
       nav_only = not show_staging,
-      commit_buf = show_staging and make_buffer("diffbandit-commit-" .. tostring(self.id), {}, {
-        buftype = "acwrite",
-        bufhidden = "hide",
-      }) or nil,
       message_lines = self.panel_message_lines or { "" },
       amend = self.panel_amend == true,
       visible = true,
     }
+    if show_staging then
+      self.panel.commit_buf = make_buffer("diffbandit-commit-" .. tostring(self.id), {}, {
+        buftype = "acwrite",
+        bufhidden = "hide",
+      })
+    end
     self.panel.nav_win = vim.api.nvim_get_current_win()
     vim.api.nvim_win_set_buf(self.panel.nav_win, self.panel.nav_buf)
     if self.status_enabled then
