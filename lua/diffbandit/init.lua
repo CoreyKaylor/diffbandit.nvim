@@ -1940,7 +1940,16 @@ function M.copy_reference(first, last, register)
     nvim.notify_info("select lines in a DiffBandit source pane")
     return false
   end
-  vim.fn.setreg(register or "+", reference, "v")
+  if (register == "+" or register == "*") and vim.fn.has("clipboard") == 0 then
+    nvim.notify_warn("no clipboard provider (use :DiffBandit copy-reference a for register a)")
+    return false
+  end
+  local ok, result = pcall(vim.fn.setreg, register, reference, "v")
+  if not ok or result ~= 0 then
+    nvim.notify_warn("could not write the source reference to register " .. register)
+    return false
+  end
+  nvim.notify_info("copied " .. reference)
   return true
 end
 
