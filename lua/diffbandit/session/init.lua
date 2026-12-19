@@ -1530,6 +1530,9 @@ function Session:open_file_at_hunk()
 end
 
 function Session:source_reference(first, last)
+  if first < 1 or last < first then
+    return nil
+  end
   local win = vim.api.nvim_get_current_win()
   local side = win == self.left_win and "left" or win == self.right_win and "right" or nil
   local source = side and self[side]
@@ -1543,7 +1546,7 @@ function Session:source_reference(first, last)
   end
 
   if source.editable then
-    if first < 1 or last > vim.api.nvim_buf_line_count(0) then
+    if last > vim.api.nvim_buf_line_count(0) then
       return nil
     end
   else
