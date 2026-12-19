@@ -1603,7 +1603,7 @@ if vim.fn.executable("git") == 1 then
       "Closing with a cleared message should drop the saved draft")
 
     local cfg = vim.deepcopy(config)
-    cfg.git.staging = false
+    cfg.git.show_staging_controls = false
     local conflict = assert(merge_mod.load(queue.root, "b_conflict.txt", cfg))
     local merge = assert(merge_mod.start(conflict, cfg, { queue = queue, queue_index = 2, panel = true }))
     assert_eq(vim.api.nvim_win_is_valid(merge.panel.nav_win), true, "the merge file list stays open")
