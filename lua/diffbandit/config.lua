@@ -168,7 +168,7 @@ local defaults = {
     auto_open = false,
   },
   git = {
-    staging = true,
+    show_staging_controls = true,
     default_mode = "all",
     default_scope = "repo",
     binary_view = "hex",
@@ -373,7 +373,7 @@ function M.close_key(cfg, override)
 end
 
 function M.staging_enabled(config)
-  return M.section(config, "git").staging ~= false
+  return M.section(config, "git").show_staging_controls ~= false
 end
 
 function M.apply(user)

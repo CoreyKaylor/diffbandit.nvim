@@ -783,8 +783,8 @@ end
 do
   local diffbandit = require("diffbandit")
   local git_cfg = require("diffbandit.state").get_config().git
-  local saved_staging = git_cfg.staging
-  git_cfg.staging = false
+  local saved_staging = git_cfg.show_staging_controls
+  git_cfg.show_staging_controls = false
   local repo = make_git_repo()
   write_repo_file(repo, "a.txt", { "one" })
   commit_baseline(repo)
@@ -821,7 +821,19 @@ do
   assert_eq(vim.api.nvim_win_is_valid(standalone.panel.nav_win), true, "the standalone file list stays open")
   assert_eq(standalone.panel.commit_win, nil, "the standalone file list has no commit editor")
   standalone:close()
-  git_cfg.staging = saved_staging
+  git_test_command({ "add", "a.txt" }, repo)
+  local staged = assert(diffbandit.git_panel({ root = repo, mode = "staged" }))
+  local file_actions = require("diffbandit.panel").file_actions_for_entry
+  assert_eq(#file_actions(staged, staged.file_queue.entries[1]), 0, "no unstage action on staged files")
+  assert_eq(buffer_keymap_callback(staged.right_buf, "n", ">>"), nil, "no copy to the staged index")
+  staged:close()
+  write_repo_file(repo, "a.txt", { "four" })
+  local partial = assert(diffbandit.git_panel({ root = repo }))
+  local available = file_actions(partial, partial.file_queue.entries[1])
+  assert_eq(#available, 1, "partially staged files omit unstage")
+  assert_eq(available[1].id, "discard_worktree", "discard still targets only unstaged edits")
+  partial:close()
+  git_cfg.show_staging_controls = saved_staging
 end
 
 -- Log rows: compact ages, refs, and change counts that load after the list.
