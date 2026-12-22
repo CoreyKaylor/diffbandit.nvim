@@ -1740,6 +1740,8 @@ function M.setup_keymaps(session)
     M.focus_diff(session)
   end
   local can_scroll = panel_api.has(session, "scroll_diff")
+  local can_fold = panel_api.has(session, "toggle_fold_unchanged")
+  local fold_toggle_key = require("diffbandit.diff.fold").config(session.config).toggle_key
   local function scroll_diff(direction)
     return function()
       panel_api.scroll_diff(session, direction, vim.v.count1)
@@ -1818,6 +1820,8 @@ function M.setup_keymaps(session)
       section = "Scroll", desc = "Scroll the diff down half a page" },
     { buf = "nav", lhs = keys.scroll_diff_up, fn = scroll_diff("up"), when = can_scroll,
       section = "Scroll", desc = "Scroll the diff up half a page" },
+    { buf = "nav", lhs = fold_toggle_key, fn = function() panel_api.toggle_fold_unchanged(session) end,
+      when = can_fold and fold_toggle_key ~= nil, section = "View", desc = "Toggle folding unchanged lines" },
     { buf = "nav", lhs = keys.toggle_stage, fn = function() M.toggle_stage(session) end,
       section = "Staging and actions", desc = "Stage or unstage the selected file" },
     { buf = "nav", lhs = keys.file_actions, fn = function() M.open_file_actions(session) end, when = not review,
@@ -1861,6 +1865,8 @@ function M.setup_keymaps(session)
       section = "Scroll", desc = "Scroll the diff down half a page" },
     { buf = "commit", lhs = keys.scroll_diff_up, fn = scroll_diff("up"), when = review and can_scroll,
       section = "Scroll", desc = "Scroll the diff up half a page" },
+    { buf = "commit", lhs = fold_toggle_key, fn = function() panel_api.toggle_fold_unchanged(session) end,
+      when = review and can_fold and fold_toggle_key ~= nil, section = "View", desc = "Toggle folding unchanged lines" },
 
     { buf = "commit", lhs = keys.commit, fn = commit, when = not review, section = "Commit", desc = "Commit staged changes" },
     { buf = "commit", lhs = keys.toggle_amend, fn = toggle_amend, when = not review, section = "Commit", desc = "Toggle amend mode" },

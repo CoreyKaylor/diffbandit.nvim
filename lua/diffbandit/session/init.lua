@@ -27,6 +27,8 @@ local winbar = require("diffbandit.util.winbar")
 local layout = require("diffbandit.util.layout")
 local open_file = require("diffbandit.session.open_file")
 local events = require("diffbandit.events")
+local diff_fold = require("diffbandit.diff.fold")
+local session_render = require("diffbandit.session.render")
 
 local Session = {}
 Session.__index = Session
@@ -199,6 +201,19 @@ function Session.start(sources, config, opts)
   self.preserve_right_buffer_lines = self.right.editable ~= nil
   self.suppress_right_context_highlights = self.right.editable ~= nil
 
+  local fold_cfg = diff_fold.config(self.config)
+  if opts.fold_unchanged ~= nil then
+    self.fold_unchanged = opts.fold_unchanged == true
+  else
+    self.fold_unchanged = fold_cfg.enabled == true
+  end
+  self.fold_context = opts.fold_context ~= nil
+    and math.max(0, math.floor(tonumber(opts.fold_context) or fold_cfg.context))
+    or nil
+  self.fold_groups = {}
+  self.fold_group_states = {}
+  self.syncing_folds = false
+
   -- Optional Kitty graphics connector: resolves "kitty" or "cells" now and
   -- flips later if an "auto" probe answers (or the terminal rejects images).
   kitty.attach(self, {
@@ -230,6 +245,10 @@ function Session.start(sources, config, opts)
   local walk = self.file_queue and self.file_queue.log_walk
   if self:docks_log() and not walk.dock_hidden then
     self:show_log_dock()
+  end
+  if self.fold_unchanged then
+    session_render.ensure_source_text(self)
+    self:apply_folds()
   end
   self:precompute_connector_core_width()
   self:render()
@@ -800,6 +819,7 @@ function Session:setup_keymaps()
   local log_walk = self.file_queue and self.file_queue.log_walk
   local panel_keys = config_mod.section(self.config, "git", "panel", "keys")
   local action_keys = ((self.config.actions or {}).keys or {})
+  local fold_cfg = diff_fold.config(self.config)
   local is_git = self.file_queue and self.file_queue.kind == "git"
 
   local function buffer_maps(buf)
@@ -849,6 +869,11 @@ function Session:setup_keymaps()
       map(buf, navigation.snap_key, function()
         self:snap_to_cursor()
       end, "Navigation", "Line up the other pane with the cursor line")
+    end
+    if fold_cfg.toggle_key then
+      map(buf, fold_cfg.toggle_key, function()
+        self:toggle_fold_unchanged()
+      end, "View", "Toggle folding unchanged lines")
     end
     if self.file_queue and git_keys.next then
       map(buf, git_keys.next, function()
@@ -966,6 +991,32 @@ function Session:setup_keymaps()
       vim.api.nvim_set_current_win(self.left_win)
     end
   end, "Navigation", "Go to the left pane")
+  -- Synchronously mirror native fold commands across both panes when
+  -- unchanged-line folding is active. Outside this tab or when folding is
+  -- off, pass the key through untouched (same idiom as open_file_key).
+  local fold_keys = {
+    { "za", "Toggle the unchanged-line fold under the cursor (both panes)" },
+    { "zo", "Open the unchanged-line fold under the cursor (both panes)" },
+    { "zc", "Close the unchanged-line fold under the cursor (both panes)" },
+    { "zO", "Open all folds under the cursor (both panes)" },
+    { "zC", "Close all folds under the cursor (both panes)" },
+    { "zR", "Open all unchanged-line folds (both panes)" },
+    { "zM", "Close all unchanged-line folds (both panes)" },
+  }
+  for _, buf in ipairs({ self.left_buf, self.right_buf }) do
+    for _, spec in ipairs(fold_keys) do
+      local key, desc = spec[1], spec[2]
+      self:set_buffer_keymap("n", buf, key, function()
+        local count = vim.v.count > 0 and tostring(vim.v.count) or ""
+        if vim.api.nvim_get_current_tabpage() ~= self.tabpage or not self.fold_unchanged then
+          vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(count .. key, true, false, true), "n", false)
+          return
+        end
+        pcall(vim.cmd, "normal! " .. count .. key)
+        self:sync_folds_from(vim.api.nvim_get_current_win())
+      end, keyhelp.opts(buf, "Folding", desc, opts))
+    end
+  end
   if self.pr_review and type(self.pr_review.bind_diff_keys) == "function" then
     self.pr_review:bind_diff_keys(self)
   end
@@ -1272,13 +1323,16 @@ function Session:follow_scroll_lock()
   end
   if config_mod.section(self.config, "ui").scroll_lock ~= false and before and before.left and before.right then
     local left_delta, right_delta = left - before.left, right - before.right
+    local left_map, right_map = self:row_maps({ stale_ok = true })
     local follower, delta
     if left_delta ~= 0 and right_delta == 0 then
       follower = self.right_win
-      delta = lock_counterpart(self, "left", left) - lock_counterpart(self, "left", before.left)
+      delta = right_map:first_row(lock_counterpart(self, "left", left))
+        - right_map:first_row(lock_counterpart(self, "left", before.left))
     elseif right_delta ~= 0 and left_delta == 0 then
       follower = self.left_win
-      delta = lock_counterpart(self, "right", right) - lock_counterpart(self, "right", before.right)
+      delta = left_map:first_row(lock_counterpart(self, "right", right))
+        - left_map:first_row(lock_counterpart(self, "right", before.right))
     end
     if follower and delta ~= 0 then
       self.syncing_scroll = true
@@ -1345,13 +1399,14 @@ function Session:set_viewport_toplines_preserve_cursors(left_topline, right_topl
   end
   local left_pair = cursor_pair(left_cursor)
   local right_pair = cursor_pair(right_cursor)
+  local left_map, right_map = self:row_maps({ stale_ok = true })
   if left_pair then
     pcall(vim.api.nvim_win_set_cursor, self.left_win, left_pair)
-    pcall(vim.api.nvim_win_set_cursor, self.left_num_win, { left_pair[1], 0 })
+    pcall(vim.api.nvim_win_set_cursor, self.left_num_win, { left_map:first_row(left_pair[1]), 0 })
   end
   if right_pair then
     pcall(vim.api.nvim_win_set_cursor, self.right_win, right_pair)
-    pcall(vim.api.nvim_win_set_cursor, self.right_num_win, { right_pair[1], 0 })
+    pcall(vim.api.nvim_win_set_cursor, self.right_num_win, { right_map:first_row(right_pair[1]), 0 })
   end
   -- nvim_win_set_cursor honors 'scrolloff', which independently shifts each
   -- pane (add/delete cursors are not the same offset from the navigation
@@ -1444,9 +1499,10 @@ function Session:align_chunk_viewports(chunk)
     return
   end
 
+  local left_map, right_map = self:row_maps({ stale_ok = true })
   local context = nvim.jump_context(navigation, { self.left_win, self.right_win })
-  local left_topline = math.max(1, left_anchor - context)
-  local right_topline = math.max(1, right_anchor - context)
+  local left_topline = left_map:line_at_row(math.max(1, left_map:first_row(left_anchor) - context))
+  local right_topline = right_map:line_at_row(math.max(1, right_map:first_row(right_anchor) - context))
   local left_cursor, right_cursor = self:chunk_cursor_rows(chunk)
   left_cursor = left_cursor or left_topline
   right_cursor = right_cursor or right_topline
@@ -1458,11 +1514,13 @@ function Session:align_chunk_viewports(chunk)
   local clip = self.last_render_clip
   local left_height = vim.api.nvim_win_is_valid(self.left_win) and nvim.get_window_height(self.left_win) or 1
   local right_height = vim.api.nvim_win_is_valid(self.right_win) and nvim.get_window_height(self.right_win) or 1
+  local left_top_row = left_map:first_row(left_topline)
+  local right_top_row = right_map:first_row(right_topline)
   local within_styled_window = clip ~= nil
-    and left_topline >= clip.left_min
-    and (left_topline + left_height) <= clip.left_max
-    and right_topline >= clip.right_min
-    and (right_topline + right_height) <= clip.right_max
+    and left_top_row >= (clip.left_nmin or clip.left_min)
+    and (left_top_row + left_height) <= (clip.left_nmax or clip.left_max)
+    and right_top_row >= (clip.right_nmin or clip.right_min)
+    and (right_top_row + right_height) <= (clip.right_nmax or clip.right_max)
 
   self:set_viewport_toplines_preserve_cursors(left_topline, right_topline, left_cursor, right_cursor,
     { defer_render = within_styled_window })
@@ -1499,12 +1557,15 @@ function Session:snap_to_cursor()
   local source_cursor = vim.api.nvim_win_get_cursor(source_win)
   local cursor_row = source_cursor[1]
   local topline = get_win_view_topline(source_win)
-  local offset = math.max(0, cursor_row - topline)
+  local left_map, right_map = self:row_maps({ stale_ok = true })
+  local source_map = from_side == "left" and left_map or right_map
+  local target_map = from_side == "left" and right_map or left_map
+  local offset = math.max(0, source_map:first_row(cursor_row) - source_map:first_row(topline))
 
   local target_row = view_builder.counterpart_row(self.view.line_meta, from_side, cursor_row)
   local target_lines = from_side == "left" and #self.view.right or #self.view.left
   target_row = math.min(math.max(1, target_row), math.max(1, target_lines))
-  local target_topline = math.max(1, target_row - offset)
+  local target_topline = target_map:line_at_row(math.max(1, target_map:first_row(target_row) - offset))
 
   -- Pass the full {row, col} pair for the focused side so its cursor column
   -- survives the snap untouched.
@@ -1539,16 +1600,19 @@ function Session:goto_document_edge(edge)
   local right_line = edge == "bottom" and right_line_count or 1
   local left_height = vim.api.nvim_win_is_valid(self.left_win) and nvim.get_window_height(self.left_win) or 1
   local right_height = vim.api.nvim_win_is_valid(self.right_win) and nvim.get_window_height(self.right_win) or 1
+  local left_map, right_map = self:row_maps({ stale_ok = true })
   -- The margin holds only in a pane with padding below its last line, so ask
   -- for it in every pane to keep them level.
-  local left_topline = edge == "bottom" and math.max(1, left_line_count - left_height + 1 + nvim.scrolloff_rows(self.left_win)) or 1
-  local right_topline = edge == "bottom" and math.max(1, right_line_count - right_height + 1 + nvim.scrolloff_rows(self.right_win)) or 1
+  local left_topline = edge == "bottom"
+    and left_map:line_at_row(math.max(1, left_map:total_rows(left_line_count) - left_height + 1 + nvim.scrolloff_rows(self.left_win))) or 1
+  local right_topline = edge == "bottom"
+    and right_map:line_at_row(math.max(1, right_map:total_rows(right_line_count) - right_height + 1 + nvim.scrolloff_rows(self.right_win))) or 1
 
   self.syncing_scroll = true
   pcall(vim.api.nvim_win_set_cursor, self.left_win, { left_line, 0 })
-  pcall(vim.api.nvim_win_set_cursor, self.left_num_win, { left_line, 0 })
+  pcall(vim.api.nvim_win_set_cursor, self.left_num_win, { left_map:first_row(left_line), 0 })
   pcall(vim.api.nvim_win_set_cursor, self.right_win, { right_line, 0 })
-  pcall(vim.api.nvim_win_set_cursor, self.right_num_win, { right_line, 0 })
+  pcall(vim.api.nvim_win_set_cursor, self.right_num_win, { right_map:first_row(right_line), 0 })
   self.syncing_scroll = false
 
   if edge == "bottom" then
@@ -1623,6 +1687,7 @@ function Session:dispose()
   end
   panel_mod.save_draft(self)
   self.disposed = true
+  diff_fold.unwatch(self)
   kitty.detach(self)
   self:clear_keymaps()
   panel_mod.delete_buffers(self)
@@ -1971,11 +2036,18 @@ function Session:replace_sources(sources, opts)
   local preserved_right_topline = preserve_view and get_win_view_topline(self.right_win) or nil
   local preserved_left_cursor = { 1, 0 }
   local preserved_right_cursor = { 1, 0 }
+  local preserved_open_intervals = nil
+  local preserved_fold_side = nil
   if preserve_view then
     local ok_left, left_cursor = pcall(vim.api.nvim_win_get_cursor, self.left_win)
     local ok_right, right_cursor = pcall(vim.api.nvim_win_get_cursor, self.right_win)
     preserved_left_cursor = ok_left and left_cursor or { preserved_left_topline or 1, 0 }
     preserved_right_cursor = ok_right and right_cursor or { preserved_right_topline or 1, 0 }
+    if self.fold_unchanged and #(self.fold_groups or {}) > 0 then
+      preserved_fold_side = self.last_source_side == "left" and "left" or "right"
+      local fold_win = preserved_fold_side == "left" and self.left_win or self.right_win
+      preserved_open_intervals = diff_fold.capture_open_intervals(fold_win, self.fold_groups, preserved_fold_side)
+    end
   end
 
   local model, model_err
@@ -2103,6 +2175,22 @@ function Session:replace_sources(sources, opts)
   end
   self:update_title()
   self:resize_layout()
+  if self.fold_unchanged then
+    session_render.ensure_source_text(self)
+    local fold_opts
+    if preserve_view then
+      local side = preserved_fold_side or (self.last_source_side == "left" and "left" or "right")
+      local cur = side == "left" and preserved_left_cursor or preserved_right_cursor
+      fold_opts = {
+        side = side,
+        open_intervals = preserved_open_intervals,
+        keep_unfolded_line = cur and cur[1] or nil,
+      }
+    end
+    self:apply_folds(fold_opts)
+  else
+    self:clear_folds()
+  end
   self:precompute_connector_core_width()
   self:render()
   if self.id then
@@ -2119,10 +2207,11 @@ function Session:replace_sources(sources, opts)
       math.max(1, math.min(preserved_right_cursor[1] or 1, math.max(1, #self.right.lines))),
       math.max(0, preserved_right_cursor[2] or 0),
     }
+    local left_map, right_map = self:row_maps({ stale_ok = true })
     pcall(vim.api.nvim_win_set_cursor, self.left_win, left_cursor)
-    pcall(vim.api.nvim_win_set_cursor, self.left_num_win, { left_cursor[1], 0 })
+    pcall(vim.api.nvim_win_set_cursor, self.left_num_win, { left_map:first_row(left_cursor[1]), 0 })
     pcall(vim.api.nvim_win_set_cursor, self.right_win, right_cursor)
-    pcall(vim.api.nvim_win_set_cursor, self.right_num_win, { right_cursor[1], 0 })
+    pcall(vim.api.nvim_win_set_cursor, self.right_num_win, { right_map:first_row(right_cursor[1]), 0 })
     self:set_viewport_toplines_preserve_cursors(
       preserved_left_topline or 1,
       preserved_right_topline or 1,
@@ -2461,6 +2550,8 @@ function Session:open_merge_file(index, opts)
     panel_initial_selection = index,
     panel_message_lines = panel_message_lines,
     panel_amend = self.panel and self.panel.amend == true,
+    fold_unchanged = self.fold_unchanged,
+    fold_context = self.fold_context,
   })
   if not session then
     nvim.notify_error(tostring(start_err))
@@ -3073,6 +3164,166 @@ function Session:undo_edit_or_action()
     end
   end
   self:undo_action()
+end
+
+function Session:fold_windows()
+  return { left = self.left_win, right = self.right_win }
+end
+
+function Session:fold_settings()
+  local cfg = diff_fold.config(self.config)
+  return {
+    context = self.fold_context ~= nil and self.fold_context or cfg.context,
+    min_lines = cfg.min_lines,
+  }
+end
+
+function Session:apply_folds(opts)
+  if self.disposed then
+    return
+  end
+  if not self.fold_unchanged then
+    self:clear_folds()
+    return
+  end
+  local settings = self:fold_settings()
+  local groups = diff_fold.compute_pairs(self.view, {
+    context = settings.context,
+    min_lines = settings.min_lines,
+    left_count = #(self.left and self.left.lines or {}),
+    right_count = #(self.right and self.right.lines or {}),
+  })
+  local states = diff_fold.initial_states(groups, opts)
+  self.syncing_folds = true
+  diff_fold.apply_window(self.left_win, groups, "left", states, {
+    hide_vert = self.left and self.left.editable and self.overview_enabled,
+  })
+  diff_fold.apply_window(self.right_win, groups, "right", states, {
+    hide_vert = self.overview_enabled,
+  })
+  self.fold_groups = groups
+  self.fold_group_states = states
+  rowmap.invalidate(self.left_win)
+  rowmap.invalidate(self.right_win)
+  self.syncing_folds = false
+  diff_fold.watch(self, self:fold_windows())
+end
+
+function Session:clear_folds()
+  if self.disposed then
+    return
+  end
+  self.syncing_folds = true
+  diff_fold.unwatch(self)
+  diff_fold.clear_window(self.left_win, {
+    hide_vert = self.left and self.left.editable and self.overview_enabled,
+  })
+  diff_fold.clear_window(self.right_win, {
+    hide_vert = self.overview_enabled,
+  })
+  self.fold_groups = {}
+  self.fold_group_states = {}
+  rowmap.invalidate(self.left_win)
+  rowmap.invalidate(self.right_win)
+  self.syncing_folds = false
+end
+
+function Session:sync_folds_from(win)
+  if self.disposed or self.syncing_folds or not self.fold_unchanged then
+    return false
+  end
+  local side = (win == self.left_win and "left") or (win == self.right_win and "right") or nil
+  if not side then
+    return false
+  end
+  self.syncing_folds = true
+  local changed, turned_off = diff_fold.sync_from_window(
+    win,
+    side,
+    self:fold_windows(),
+    self.fold_groups,
+    self.fold_group_states
+  )
+  self.syncing_folds = false
+  if turned_off then
+    self:set_fold_unchanged(false)
+    return true
+  end
+  if changed then
+    rowmap.invalidate(self.left_win)
+    rowmap.invalidate(self.right_win)
+    self:invalidate_render_caches()
+    self:render()
+    self:sync_gutter_viewports()
+    self:note_pane_views()
+    self:render_status_headers()
+    return true
+  end
+  return false
+end
+
+function Session:set_fold_unchanged(enabled, opts)
+  if self.disposed then
+    return false
+  end
+  opts = opts or {}
+  if opts.context ~= nil then
+    self.fold_context = math.max(0, math.floor(tonumber(opts.context) or 0))
+  end
+  local focused_win = vim.api.nvim_get_current_win()
+  local anchor_win = (focused_win == self.left_win or focused_win == self.right_win) and focused_win
+    or (self.last_source_win and vim.api.nvim_win_is_valid(self.last_source_win) and self.last_source_win)
+    or self.right_win
+  local anchor_side = anchor_win == self.left_win and "left" or "right"
+  local anchor_cursor = anchor_win and vim.api.nvim_win_is_valid(anchor_win)
+    and vim.api.nvim_win_get_cursor(anchor_win) or { 1, 0 }
+  local left_map_before, right_map_before = self:row_maps({ stale_ok = true })
+  local anchor_map_before = anchor_side == "left" and left_map_before or right_map_before
+  local anchor_topline_before = anchor_win and get_win_view_topline(anchor_win) or 1
+  local screen_offset = math.max(0,
+    anchor_map_before:first_row(anchor_cursor[1]) - anchor_map_before:first_row(anchor_topline_before))
+
+  self.fold_unchanged = enabled == true
+  self:invalidate_render_caches()
+  if self.fold_unchanged then
+    session_render.ensure_source_text(self)
+    self:apply_folds()
+  else
+    self:clear_folds()
+  end
+
+  self:precompute_connector_core_width()
+  self:render()
+
+  -- Keep both panes aligned on the anchor line at the same screen offset so
+  -- toggling folds on/off does not jump the reviewer away from their spot.
+  local left_map, right_map = self:row_maps()
+  local anchor_line = anchor_cursor[1]
+  local other_side = anchor_side == "left" and "right" or "left"
+  local other_line = view_builder.counterpart_row(self.view.line_meta, anchor_side, anchor_line)
+  local other_total = other_side == "left" and #(self.view.left or {}) or #(self.view.right or {})
+  other_line = math.min(math.max(1, other_line), math.max(1, other_total))
+
+  local anchor_map = anchor_side == "left" and left_map or right_map
+  local other_map = anchor_side == "left" and right_map or left_map
+  local anchor_topline = anchor_map:line_at_row(math.max(1, anchor_map:first_row(anchor_line) - screen_offset))
+  local other_topline = other_map:line_at_row(math.max(1, other_map:first_row(other_line) - screen_offset))
+
+  if anchor_side == "left" then
+    self:set_viewport_toplines_preserve_cursors(anchor_topline, other_topline, anchor_cursor, other_line)
+  else
+    self:set_viewport_toplines_preserve_cursors(other_topline, anchor_topline, other_line, anchor_cursor)
+  end
+  if focused_win and vim.api.nvim_win_is_valid(focused_win) and focused_win ~= vim.api.nvim_get_current_win() then
+    pcall(vim.api.nvim_set_current_win, focused_win)
+  end
+  self:render_status_headers()
+  self:render_overviews()
+  return true
+end
+
+function Session:toggle_fold_unchanged()
+  return self:set_fold_unchanged(not self.fold_unchanged)
 end
 
 return Session

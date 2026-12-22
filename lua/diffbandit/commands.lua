@@ -391,6 +391,7 @@ local HELP_SECTIONS = {
       { ":DiffBandit hunk toggle|stage|unstage|discard", "Stage, unstage, toggle, or discard current hunk" },
       { ":[range]DiffBandit hunk apply-left|apply-right", "Apply hunk (or range) to opposite side" },
       { ":DiffBandit hunk apply-left-others|apply-right-others", "Apply to every hunk except the current one" },
+      { ":DiffBandit fold [on|off|toggle|N]", "Toggle or configure unchanged-line folding (N context lines)" },
       { ":DiffBandit undo", "Undo the last DiffBandit action for the current file" },
     },
   },
@@ -766,6 +767,40 @@ local SUBCOMMANDS = {
     desc = "Undo the last DiffBandit action for the current file",
     run = function()
       diffbandit.undo()
+    end,
+  },
+  fold = {
+    desc = "Toggle or configure folding of unchanged lines (on|off|toggle|N)",
+    run = function(args)
+      local arg = args[1]
+      if not arg or arg == "" or arg == "toggle" then
+        diffbandit.toggle_fold()
+        return
+      end
+      if arg == "on" or arg == "enable" then
+        local ctx = tonumber(args[2])
+        diffbandit.set_fold(true, ctx and { context = ctx } or nil)
+        return
+      end
+      if arg == "off" or arg == "disable" then
+        diffbandit.set_fold(false)
+        return
+      end
+      local ctx = tonumber(arg)
+      if ctx and ctx >= 0 then
+        diffbandit.set_fold(true, { context = ctx })
+        return
+      end
+      nvim.notify_error(
+        string.format("expected on, off, toggle, or a non-negative context line count (got %q)", arg),
+        "DiffBandit fold"
+      )
+    end,
+    complete = function(sub_args, arglead)
+      if #sub_args <= 1 then
+        return filter_prefix({ "on", "off", "toggle" }, arglead)
+      end
+      return {}
     end,
   },
   hunk = {

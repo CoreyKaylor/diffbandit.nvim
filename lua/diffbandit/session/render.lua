@@ -81,22 +81,54 @@ end
 
 -- Iterate meta indexes covered by the paint clip. Prefer disjoint meta_ranges
 -- (independent scroll) so a left@1 / right@500k viewport does not walk the gap.
+-- Fast-skips hidden interior lines of closed folds so a huge fold in the
+-- viewport stays O(screen rows).
 local function for_each_meta_index(ctx, fn)
+  local left_map, right_map = ctx.left_map, ctx.right_map
+  local has_folds = (left_map and #left_map.folds > 0) or (right_map and #right_map.folds > 0)
+  local meta_list = ctx.meta_list
+
+  local function walk(lo, hi)
+    if not has_folds or not meta_list then
+      for idx = lo, hi do
+        fn(idx)
+      end
+      return
+    end
+    local idx = lo
+    while idx <= hi do
+      local meta = meta_list[idx]
+      if meta and meta.kind == "context" and meta.left_index and meta.right_index
+          and left_map:is_folded_hidden(meta.left_index)
+          and right_map:is_folded_hidden(meta.right_index) then
+        local lf = left_map:fold_at(meta.left_index)
+        local rf = right_map:fold_at(meta.right_index)
+        local skip = math.min(lf.finish - meta.left_index, rf.finish - meta.right_index)
+        local target = math.min(hi, idx + skip)
+        local pm = meta_list[target]
+        if skip > 0 and pm and pm.kind == "context"
+            and pm.left_index == meta.left_index + (target - idx)
+            and pm.right_index == meta.right_index + (target - idx) then
+          idx = target + 1
+        else
+          idx = idx + 1
+        end
+      else
+        fn(idx)
+        idx = idx + 1
+      end
+    end
+  end
+
   local ranges = ctx.meta_ranges
   if ranges and #ranges > 0 then
     for ri = 1, #ranges do
       local r = ranges[ri]
-      for idx = r[1], r[2] do
-        fn(idx)
-      end
+      walk(r[1], r[2])
     end
     return
   end
-  local lo = ctx.meta_min or 1
-  local hi = ctx.meta_max or 0
-  for idx = lo, hi do
-    fn(idx)
-  end
+  walk(ctx.meta_min or 1, ctx.meta_max or 0)
 end
 
 -- Key for number/connector (and non-preserved source) buffer text. Scroll does
@@ -252,24 +284,35 @@ local function highlight_for_right(meta)
 end
 
 -- Source pane text must be in place before the row maps measure it (wrapped
--- heights come from the window). Written once per display-line array — the
--- cache is rebuilt on every content or padding change.
+-- heights come from the window). Keyed by buffer, view identity, and line
+-- count so render-cache invalidations (e.g. fold/renderer toggles) never
+-- rewrite identical lines and disturb manual folds on the buffer.
+local function source_text_key(self, buf, lines)
+  return tostring(buf) .. ":" .. tostring(self.view) .. ":" .. tostring(#(lines or {}))
+end
+
 local function write_source_text(self, left_lines, right_lines)
-  if not self.preserve_left_buffer_lines and vim.api.nvim_buf_is_valid(self.left_buf)
-      and (self.written_left_lines ~= left_lines or self.written_left_buf ~= self.left_buf) then
-    set_buffer_options(self.left_buf, { modifiable = true })
-    vim.api.nvim_buf_set_lines(self.left_buf, 0, -1, false, left_lines)
-    set_buffer_options(self.left_buf, { modifiable = self.preserve_left_buffer_lines })
-    self.written_left_lines = left_lines
-    self.written_left_buf = self.left_buf
+  if not self.preserve_left_buffer_lines and vim.api.nvim_buf_is_valid(self.left_buf) then
+    local key = source_text_key(self, self.left_buf, left_lines)
+    if self.written_left_key ~= key then
+      set_buffer_options(self.left_buf, { modifiable = true })
+      vim.api.nvim_buf_set_lines(self.left_buf, 0, -1, false, left_lines)
+      set_buffer_options(self.left_buf, { modifiable = self.preserve_left_buffer_lines })
+      self.written_left_key = key
+      self.written_left_lines = left_lines
+      self.written_left_buf = self.left_buf
+    end
   end
-  if not self.preserve_right_buffer_lines and vim.api.nvim_buf_is_valid(self.right_buf)
-      and (self.written_right_lines ~= right_lines or self.written_right_buf ~= self.right_buf) then
-    set_buffer_options(self.right_buf, { modifiable = true })
-    vim.api.nvim_buf_set_lines(self.right_buf, 0, -1, false, right_lines)
-    set_buffer_options(self.right_buf, { modifiable = self.preserve_right_buffer_lines })
-    self.written_right_lines = right_lines
-    self.written_right_buf = self.right_buf
+  if not self.preserve_right_buffer_lines and vim.api.nvim_buf_is_valid(self.right_buf) then
+    local key = source_text_key(self, self.right_buf, right_lines)
+    if self.written_right_key ~= key then
+      set_buffer_options(self.right_buf, { modifiable = true })
+      vim.api.nvim_buf_set_lines(self.right_buf, 0, -1, false, right_lines)
+      set_buffer_options(self.right_buf, { modifiable = self.preserve_right_buffer_lines })
+      self.written_right_key = key
+      self.written_right_lines = right_lines
+      self.written_right_buf = self.right_buf
+    end
   end
 end
 
@@ -647,13 +690,19 @@ local function build_render_context(self)
   -- scroll re-render, so each loop skips rows outside the padded viewports.
   -- Headroom (viewport_clip_pad) covers multi-screen flings within one tick;
   -- connector solid projection stays strict-window.
+  -- Compute in screen-row space first so closed folds map to the true visible
+  -- line span (a fold at row 1 can bring line 800 onto row 5).
   local right_height = win_height
   local clip_pad = connector_width.viewport_clip_pad(left_height, right_height)
-  local left_row_min = math.max(1, (left_top_line or 1) - clip_pad)
-  local left_row_max = (left_top_line or 1) + left_height + clip_pad
-  local right_row_min = math.max(1, (right_top_line or 1) - clip_pad)
-  local right_row_max = (right_top_line or 1) + right_height + clip_pad
-  -- The same clip in gutter (screen-row) space.
+  local raw_left_nrow_min = math.max(1, (left_topline or 1) - clip_pad)
+  local raw_left_nrow_max = (left_topline or 1) + left_height + clip_pad
+  local raw_right_nrow_min = math.max(1, (right_topline or 1) - clip_pad)
+  local raw_right_nrow_max = (right_topline or 1) + right_height + clip_pad
+  local left_row_min = math.max(1, left_map:line_at_row(raw_left_nrow_min))
+  local left_row_max = left_map:row_end_line(raw_left_nrow_max)
+  local right_row_min = math.max(1, right_map:line_at_row(raw_right_nrow_min))
+  local right_row_max = right_map:row_end_line(raw_right_nrow_max)
+  -- The same clip in gutter (screen-row) space, expanded to full wrapped lines.
   local left_nrow_min = left_map:first_row(left_row_min)
   local left_nrow_max = left_map:last_row(left_row_max)
   local right_nrow_min = right_map:first_row(right_row_min)
@@ -828,6 +877,7 @@ local function build_render_context(self)
     left_row_visible = left_row_visible,
     right_row_visible = right_row_visible,
     meta_visible = meta_visible,
+    meta_list = meta_list,
     meta_min = meta_min,
     meta_max = meta_max,
     meta_ranges = meta_ranges,
@@ -885,24 +935,54 @@ local function render_number_panes(self, ctx)
   -- result→remote pair mirrors its sides). The right pane's stage marker
   -- takes the outermost cell.
   local right_marker = (self.right_stage_marker_width or 0) > 0
-  for _, meta in ipairs(self.view.line_meta) do
-    if meta.left_index then
-      local left_row = left_map:first_row(meta.left_index)
-      ctx.left_num_lines[left_row] = " "
-        .. format_display_number(source_display_number(self.left, meta.left_line), self.left_number_width,
-          not self.mirror_connector_sides)
-        .. " "
-    end
-    if meta.right_index then
-      local right_row = right_map:first_row(meta.right_index)
-      local text = " "
-        .. format_display_number(source_display_number(self.right, meta.right_line), self.right_number_width,
-          self.mirror_connector_sides == true)
-        .. " "
-      if right_marker and not self.mirror_connector_sides then
-        text = text .. (ctx.right_stage_markers[meta.right_index] or " ")
+  local left_fold_glyph = self.left_number_width >= 3 and "···" or string.rep("·", math.max(1, self.left_number_width))
+  local right_fold_glyph = self.right_number_width >= 3 and "···" or string.rep("·", math.max(1, self.right_number_width))
+  local meta_list = self.view.line_meta
+  local meta_n = #meta_list
+  local has_folds = (#left_map.folds > 0) or (#right_map.folds > 0)
+  local idx = 1
+  while idx <= meta_n do
+    local meta = meta_list[idx]
+    if has_folds and meta.kind == "context" and meta.left_index and meta.right_index
+        and left_map:is_folded_hidden(meta.left_index)
+        and right_map:is_folded_hidden(meta.right_index) then
+      local lf = left_map:fold_at(meta.left_index)
+      local rf = right_map:fold_at(meta.right_index)
+      local skip = math.min(lf.finish - meta.left_index, rf.finish - meta.right_index)
+      local target = math.min(meta_n, idx + skip)
+      local pm = meta_list[target]
+      if skip > 0 and pm and pm.kind == "context"
+          and pm.left_index == meta.left_index + (target - idx)
+          and pm.right_index == meta.right_index + (target - idx) then
+        idx = target + 1
+      else
+        idx = idx + 1
       end
-      ctx.right_num_lines[right_row] = text
+    else
+      if meta.left_index and not left_map:is_folded_hidden(meta.left_index) then
+        local left_row = left_map:first_row(meta.left_index)
+        local display_val = left_map:is_fold_start(meta.left_index) and left_fold_glyph
+          or source_display_number(self.left, meta.left_line)
+        ctx.left_num_lines[left_row] = " "
+          .. format_display_number(display_val, self.left_number_width,
+            not self.mirror_connector_sides)
+          .. " "
+      end
+      if meta.right_index and not right_map:is_folded_hidden(meta.right_index) then
+        local right_row = right_map:first_row(meta.right_index)
+        local is_fold = right_map:is_fold_start(meta.right_index)
+        local display_val = is_fold and right_fold_glyph
+          or source_display_number(self.right, meta.right_line)
+        local text = " "
+          .. format_display_number(display_val, self.right_number_width,
+            self.mirror_connector_sides == true)
+          .. " "
+        if right_marker and not self.mirror_connector_sides then
+          text = text .. (is_fold and " " or (ctx.right_stage_markers[meta.right_index] or " "))
+        end
+        ctx.right_num_lines[right_row] = text
+      end
+      idx = idx + 1
     end
   end
 end
@@ -1061,8 +1141,11 @@ local function render_pane_backgrounds(self, ctx)
 
     -- IMPORTANT: do NOT apply a full-line background on change lines.
     -- Range extmarks below own those rows so intra-line emphasis can override
-    -- the base change background on both panes.
-    local skip_left_line_hl = (meta.kind == "change" and not meta.filler_left)
+    -- the base change background on both panes. Also skip closed fold rows so
+    -- Neovim's Folded:DiffBanditFold banner is not painted over by Context.
+    local left_folded = meta.left_index and ctx.left_map:fold_at(meta.left_index) ~= nil
+    local right_folded = meta.right_index and ctx.right_map:fold_at(meta.right_index) ~= nil
+    local skip_left_line_hl = (meta.kind == "change" and not meta.filler_left) or left_folded
     if final_left_hl and meta.left_index and not skip_left_line_hl
         and ctx.left_row_visible(meta.left_index) then
       local left_row = meta.left_index - 1
@@ -1072,6 +1155,7 @@ local function render_pane_backgrounds(self, ctx)
       })
     end
     local skip_right_line_hl = (meta.kind == "change" and not meta.filler_right)
+      or right_folded
       -- Shared merge result: line highlights beat range highlights regardless
       -- of priority, so an add line_hl would override the other pair's change
       -- band. Add rows there rely on the low-priority range mark instead.
@@ -1280,19 +1364,50 @@ local function render_connector_backgrounds(self, ctx)
     if not meta then
       return
     end
-    if meta.left_index and ctx.left_row_visible(meta.left_index) then
+    if meta.left_index and ctx.left_row_visible(meta.left_index)
+        and not left_map:is_folded_hidden(meta.left_index) then
       local first = left_map:first_row(meta.left_index)
-      local last = first + left_map:height(meta.left_index) - 1
-      for r = first, last do
-        paint_left_row(meta, r, r == last)
+      if left_map:is_fold_start(meta.left_index) then
+        pcall(vim.api.nvim_buf_set_extmark, self.left_num_buf, self.ns, first - 1, 0, {
+          end_row = first,
+          end_col = 0,
+          hl_group = "DiffBanditFoldLineNumber",
+          hl_eol = true,
+          priority = 80,
+        })
+        if first >= ctx.left_nrow_min and first <= ctx.left_nrow_max and first <= ctx.connector_height then
+          pcall(vim.api.nvim_buf_set_extmark, self.connector_buf, self.ns, first - 1, 0, {
+            end_row = first,
+            end_col = 0,
+            hl_group = "DiffBanditFold",
+            hl_eol = true,
+            priority = 80,
+          })
+        end
+      else
+        local last = first + left_map:height(meta.left_index) - 1
+        for r = first, last do
+          paint_left_row(meta, r, r == last)
+        end
       end
     end
 
-    if meta.right_index and ctx.right_row_visible(meta.right_index) then
+    if meta.right_index and ctx.right_row_visible(meta.right_index)
+        and not right_map:is_folded_hidden(meta.right_index) then
       local first = right_map:first_row(meta.right_index)
-      local last = first + right_map:height(meta.right_index) - 1
-      for r = first, last do
-        paint_right_row(meta, r, r == last)
+      if right_map:is_fold_start(meta.right_index) then
+        pcall(vim.api.nvim_buf_set_extmark, self.right_num_buf, self.ns, first - 1, 0, {
+          end_row = first,
+          end_col = 0,
+          hl_group = "DiffBanditFoldLineNumber",
+          hl_eol = true,
+          priority = 80,
+        })
+      else
+        local last = first + right_map:height(meta.right_index) - 1
+        for r = first, last do
+          paint_right_row(meta, r, r == last)
+        end
       end
     end
   end)
@@ -1763,6 +1878,11 @@ end
 
 function M.build_display_lines(session)
   return build_display_lines(session)
+end
+
+function M.ensure_source_text(session)
+  local left_lines, right_lines = session:display_lines()
+  write_source_text(session, left_lines, right_lines)
 end
 
 function M.render(session)

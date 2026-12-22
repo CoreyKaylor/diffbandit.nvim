@@ -20,7 +20,14 @@ M.MARK = "diffbandit_window"
 local installed = false
 
 local function option_names()
-  local names = { winbar = true, fillchars = true, statusline = true }
+  local names = {
+    winbar = true,
+    fillchars = true,
+    statusline = true,
+    foldtext = true,
+    foldminlines = true,
+    foldlevel = true,
+  }
   for _, opts in ipairs({
     layout.win_opts.source(),
     layout.win_opts.gutter(nil, true),

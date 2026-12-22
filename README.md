@@ -29,6 +29,9 @@ documents without distorting either one.
   their source panes.
 - Native `'wrap'` (and virtual lines) in the source panes: line numbers, bands, and
   connectors follow wrapped rows, including `'smoothscroll'`.
+- Fold unchanged lines (`gzf` / `:DiffBandit fold` / `ui.fold.enabled = true`) in
+  both 2-way diffs and 3-way merges, keeping configurable context around each
+  hunk with paired `za`/`zo`/`zc`/`zR`/`zM` across panes.
 - Connector routes for additions, deletions, changes, mixed hunks, and
   scroll-clipped regions.
 - Smooth bezier connector ribbons in terminals that support the Kitty graphics
@@ -572,6 +575,7 @@ Inside a diff view:
 | `gf` | Open the file in a new tab at the cursor line; a Git or jj review opens the working-tree file at the matching line (`navigation.open_file_key`, `navigation.open_file_cmd`) |
 | `C` | Open or focus the commit panel for the current Git file |
 | `gzp` | Show or hide the commit panel |
+| `gzf` | Toggle folding unchanged lines (`ui.fold.toggle_key`; `za`/`zo`/`zc`/`zR`/`zM` mirror across panes) |
 | `<Space>` | Toggle stage for the active Git hunk (`actions.keys.toggle_stage`) |
 | `>>` | Apply the left side to the right target |
 | `<<` | Apply the right side to the left target |
@@ -698,6 +702,7 @@ Default merge keys:
 | `gzh` | Toggle the left (local) pane |
 | `gzl` | Toggle the right (remote) pane |
 | `gza` | Show all hidden panes and the panel |
+| `gzf` | Toggle folding unchanged lines across all three panes |
 | `:w` in the result pane | Write the result and mark the file resolved with `git add` |
 
 Hiding panes gives the remaining panes the reclaimed width — useful for
@@ -929,6 +934,13 @@ require("diffbandit").setup({
     scroll_lock = true,
     -- Scrolling one source pane sideways shows the same columns in the other.
     horizontal_scroll_lock = true,
+    -- Fold unchanged lines outside hunks in diff and 3-way merge views.
+    fold = {
+      enabled = false,
+      context = 3,
+      min_lines = 3,
+      toggle_key = "gzf",
+    },
     -- "auto" | "kitty" | "cells" (see Image connectors below).
     connector_renderer = "auto",
     kitty = {

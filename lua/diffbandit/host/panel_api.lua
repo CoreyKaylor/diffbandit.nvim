@@ -48,6 +48,10 @@ function M.scroll_diff(host, direction, count)
   return call(host, "scroll_diff", direction, count)
 end
 
+function M.toggle_fold_unchanged(host)
+  return call(host, "toggle_fold_unchanged")
+end
+
 function M.has(host, name)
   return type(host and host[name]) == "function"
 end

@@ -373,6 +373,19 @@ local function apply_diff_variants(config)
     italic = true,
   })
 
+  local fold_bg = paint_bg == "NONE" and "NONE"
+    or blend_color(normal_bg, get_foreground_color("LineNr", "#808080"), 0.12)
+  local fold_fg = get_foreground_color("Comment", "#808080")
+  apply_group("DiffBanditFold", {
+    bg = fold_bg,
+    fg = fold_fg,
+    italic = true,
+  })
+  apply_group("DiffBanditFoldLineNumber", {
+    bg = fold_bg,
+    fg = fold_fg,
+  })
+
   -- Per-diff-kind connector and overview groups:
   -- full-line connector backgrounds, stroke colors for connector routing
   -- (background colors reused as fg for visual continuity), expansion

@@ -293,6 +293,13 @@ review, and a commit with no changes leaves it where it is. Without an argument,
 :DiffBandit undo
         Undo the last DiffBandit action for the current file.
 
+                                                   *:DiffBandit-fold*
+:DiffBandit fold [on|off|toggle|N]
+        Toggle or configure folding of unchanged lines (compact mode) in the
+        active 2-way diff or 3-way merge view. Pass `on` (optionally followed
+        by a context line count), `off`, `toggle`, or a non-negative integer
+        `N` to enable folding with `N` lines of context around each hunk.
+
                                                    *:DiffBandit-hunk*
 :[range]DiffBandit hunk {action}
         Run a hunk action on the active DiffBandit diff:
@@ -470,6 +477,13 @@ panel or the Git log dock, they always step from the active hunk.
 
                                                       *diffbandit-gzp*
   gzp           Show or hide the commit panel for a Git diff.
+
+                                                      *diffbandit-gzf*
+  gzf           Toggle folding unchanged lines (keeping `ui.fold.context`
+                lines around each hunk) in diff and 3-way merge views; also
+                works from the file panel and docked Git log. While active,
+                native fold commands (`za`, `zo`, `zc`, `zR`, `zM`) mirror
+                across all panes. Set by `ui.fold.toggle_key`.
 
                                                         *diffbandit-q*
   q             Close the current DiffBandit view (diff, log, branches,
@@ -759,6 +773,14 @@ Common configuration:
     diff = {
       ignore_whitespace = false,
     },
+    ui = {
+      fold = {
+        enabled = false,     -- fold unchanged lines by default
+        context = 3,         -- unchanged lines kept around each hunk
+        min_lines = 3,       -- minimum foldable lines to collapse
+        toggle_key = "gzf",  -- toggle folding unchanged lines (false disables)
+      },
+    },
     navigation = {
       initial_focus = "right",
       align_on_jump = true,
@@ -990,6 +1012,8 @@ LUA API                                              *diffbandit-lua-api*
   diffbandit.apply_left_others()
   diffbandit.apply_right_others()
   diffbandit.undo()
+  diffbandit.toggle_fold()
+  diffbandit.set_fold(true, { context = 3 })
 
   diffbandit.get_session()                  -- current-tab snapshot, or nil
   diffbandit.get_session(tabpage)           -- that tab

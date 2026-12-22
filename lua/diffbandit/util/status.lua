@@ -189,6 +189,7 @@ function M.build(session)
 
   local center_parts = { icons.app }
   local center_compact
+  local fold_tag = (session and session.fold_unchanged) and "folded" or nil
   if is_git then
     local mode = ((session.file_queue or {}).opts or {}).mode or "git"
     local file_pos = file_position(session) or "0/0"
@@ -209,6 +210,9 @@ function M.build(session)
       center_parts[#center_parts + 1] = detail
     end
     center_parts[#center_parts + 1] = icons.staged .. " " .. staged
+    if fold_tag then
+      center_parts[#center_parts + 1] = fold_tag
+    end
 
     center_compact = table.concat(vim.tbl_filter(function(part)
       return part and part ~= ""
@@ -218,6 +222,7 @@ function M.build(session)
       "h" .. hunk_pos,
       status,
       staged,
+      fold_tag,
     }), " ")
   elseif session and session.file_queue and session.file_queue.kind == "custom" then
     local review = ((session.file_queue.opts or {}).review or {})
@@ -232,17 +237,24 @@ function M.build(session)
     if status and status ~= "" then
       center_parts[#center_parts + 1] = status
     end
+    if fold_tag then
+      center_parts[#center_parts + 1] = fold_tag
+    end
     center_compact = table.concat(vim.tbl_filter(function(part)
       return part and part ~= ""
     end, {
       file_pos,
       "h" .. hunk_pos,
       status,
+      fold_tag,
     }), " ")
   else
     local hunk_pos = hunk_position(session)
     center_parts[#center_parts + 1] = icons.hunk .. " " .. hunk_pos
-    center_compact = "h" .. hunk_pos
+    if fold_tag then
+      center_parts[#center_parts + 1] = fold_tag
+    end
+    center_compact = fold_tag and ("h" .. hunk_pos .. " " .. fold_tag) or ("h" .. hunk_pos)
   end
 
   return {

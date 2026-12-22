@@ -454,6 +454,8 @@ local function start_review_queue(queue, opts)
     panel_initial_selection = queue.index or 1,
     panel_details = require("diffbandit.panel").review_details(queue),
     return_to = opts.return_to,
+    fold_unchanged = opts.fold_unchanged,
+    fold_context = opts.fold_context,
   })
 end
 
@@ -485,11 +487,15 @@ function M.git_commit(rev, opts)
   local log_walk = opts.log_walk
   local preferred_path = opts.preferred_path
   local return_to = opts.return_to
-  if log_walk or preferred_path or return_to then
+  local fold_unchanged = opts.fold_unchanged
+  local fold_context = opts.fold_context
+  if log_walk or preferred_path or return_to or fold_unchanged ~= nil or fold_context ~= nil then
     opts = vim.tbl_extend("force", {}, opts)
     opts.log_walk = nil
     opts.preferred_path = nil
     opts.return_to = nil
+    opts.fold_unchanged = nil
+    opts.fold_context = nil
   end
   local config = state.get_config()
   ensure_highlights(config)
@@ -503,7 +509,11 @@ function M.git_commit(rev, opts)
   end
   queue.log_walk = log_walk
   queue.index = queue_index_for_path(queue, preferred_path) or queue.index
-  return start_review_queue(queue, { return_to = return_to })
+  return start_review_queue(queue, {
+    return_to = return_to,
+    fold_unchanged = fold_unchanged,
+    fold_context = fold_context,
+  })
 end
 
 local function focused_role(session)
@@ -567,6 +577,8 @@ local function log_goto(session, target, delta, opts)
     next_session = M.git_commit(commit.hash, vim.tbl_extend("force", {}, walk.opts or {}, {
       log_walk = vim.tbl_extend("force", {}, walk, { index = target }),
       preferred_path = preferred_path,
+      fold_unchanged = session.fold_unchanged,
+      fold_context = session.fold_context,
     }))
     if next_session then
       break
@@ -876,6 +888,7 @@ function M.git_log(opts)
       local hunk_keys = navigation.hunk_keys or {}
       local file_keys = config_mod.section(config, "git", "file_keys")
       local log_keys = config_mod.section(config, "git", "log_keys")
+      local fold_key = require("diffbandit.diff.fold").config(config).toggle_key
       local keys, seen = {}, {}
       for _, key in ipairs({
         { hunk_keys.next, "Next hunk" },
@@ -883,6 +896,7 @@ function M.git_log(opts)
         { document_keys.top, "Align the diff to the top" },
         { document_keys.bottom, "Align the diff to the bottom" },
         { navigation.snap_key, "Snap the other pane to the cursor line" },
+        { fold_key, "Toggle folding unchanged lines" },
         { file_keys.next, "Next changed file" },
         { file_keys.prev, "Previous changed file" },
         { log_keys.next, "Next commit in the log (older)" },
@@ -1965,6 +1979,14 @@ end
 
 function M.undo()
   return call_current_session("undo_action")
+end
+
+function M.toggle_fold()
+  return call_current_session("toggle_fold_unchanged")
+end
+
+function M.set_fold(enabled, opts)
+  return call_current_session("set_fold_unchanged", enabled, opts)
 end
 
 -- Close the DiffBandit view in the current tab: a diff, merge, or folder

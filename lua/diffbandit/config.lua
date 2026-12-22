@@ -25,6 +25,17 @@ local defaults = {
     -- Scrolling one source pane sideways (zl, zh, the cursor past the edge)
     -- shows the same columns in the other. false scrolls each on its own.
     horizontal_scroll_lock = true,
+    -- Fold unchanged lines outside hunks (compact mode) in diff and merge views.
+    fold = {
+      -- Fold unchanged lines by default when opening diffs/merges.
+      enabled = false,
+      -- Unchanged context lines kept above and below each hunk.
+      context = 3,
+      -- Minimum consecutive foldable lines required to collapse into a fold.
+      min_lines = 3,
+      -- Keymap to toggle folding unchanged lines (false or "" disables).
+      toggle_key = "gzf",
+    },
     -- Full re-diff after editable right-pane edits (separate from scroll).
     edit_refresh_debounce_ms = 150,
     -- Wall-clock budget for the connector rail solver per repaint; on expiry

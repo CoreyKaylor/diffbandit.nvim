@@ -24,6 +24,7 @@ local connector_width = require("diffbandit.connector.width")
 local config_mod = require("diffbandit.config")
 local kitty = require("diffbandit.kitty")
 local events = require("diffbandit.events")
+local diff_fold = require("diffbandit.diff.fold")
 
 local Merge = {}
 Merge.__index = Merge
@@ -402,6 +403,18 @@ function Merge.start(data, config, opts)
   -- suffixes). The result pane is never hideable; panel visibility is also
   -- mirrored in self.panel.visible by panel_mod.
   self.hidden = { panel = false, local_pane = false, remote_pane = false }
+  local fold_cfg = diff_fold.config(self.config)
+  if opts.fold_unchanged ~= nil then
+    self.fold_unchanged = opts.fold_unchanged == true
+  else
+    self.fold_unchanged = fold_cfg.enabled == true
+  end
+  self.fold_context = opts.fold_context ~= nil
+    and math.max(0, math.floor(tonumber(opts.fold_context) or fold_cfg.context))
+    or nil
+  self.fold_groups = {}
+  self.fold_group_states = {}
+  self.syncing_folds = false
   self.status_enabled = config_mod.section(self.config, "ui", "status").enabled ~= false
   self.merge_context = self.host.context(self.root, data)
   self.connector_width = kitty.min_core_width(self)
@@ -1266,6 +1279,7 @@ function Merge:setup_keymaps()
   local keys = config_mod.section(self.config, "merge", "keys")
   local document_keys = config_mod.section(self.config, "navigation", "document_keys")
   local help_key = config_mod.section(self.config, "navigation").help_key
+  local fold_cfg = diff_fold.config(self.config)
   -- section/desc label the mapping for the help window (util/keyhelp).
   local function map(buf, lhs, rhs, section, desc)
     self:set_buffer_keymap("n", buf, lhs, rhs,
@@ -1311,6 +1325,36 @@ function Merge:setup_keymaps()
         "Layout", "Show or hide the remote (right) pane")
       map(buf, keys.show_all, function() self:show_all() end,
         "Layout", "Show every hidden pane and the panel")
+      if fold_cfg.toggle_key then
+        map(buf, fold_cfg.toggle_key, function() self:toggle_fold_unchanged() end,
+          "View", "Toggle folding unchanged lines")
+      end
+    end
+  end
+  -- Synchronously mirror native fold commands across all three merge panes
+  -- when unchanged-line folding is active.
+  local fold_map_opts = { nowait = true, noremap = true, silent = true }
+  local fold_keys = {
+    { "za", "Toggle the unchanged-line fold under the cursor (all panes)" },
+    { "zo", "Open the unchanged-line fold under the cursor (all panes)" },
+    { "zc", "Close the unchanged-line fold under the cursor (all panes)" },
+    { "zO", "Open all folds under the cursor (all panes)" },
+    { "zC", "Close all folds under the cursor (all panes)" },
+    { "zR", "Open all unchanged-line folds (all panes)" },
+    { "zM", "Close all unchanged-line folds (all panes)" },
+  }
+  for _, buf in ipairs({ self.local_buf, self.result_buf, self.remote_buf }) do
+    for _, spec in ipairs(fold_keys) do
+      local key, desc = spec[1], spec[2]
+      self:set_buffer_keymap("n", buf, key, function()
+        local count = vim.v.count > 0 and tostring(vim.v.count) or ""
+        if vim.api.nvim_get_current_tabpage() ~= self.tabpage or not self.fold_unchanged then
+          vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(count .. key, true, false, true), "n", false)
+          return
+        end
+        pcall(vim.cmd, "normal! " .. count .. key)
+        self:sync_folds_from(vim.api.nvim_get_current_win())
+      end, keyhelp.opts(buf, "Folding", desc, fold_map_opts))
     end
   end
   keymaps.reassert_later(self, { self.local_buf, self.result_buf, self.remote_buf })
@@ -1347,6 +1391,9 @@ function Merge:status_text()
   end
   if self.line_ending_warning and config_mod.section(self.config, "merge", "line_endings").warn ~= false then
     conflict_text = conflict_text .. "  " .. self.line_ending_warning
+  end
+  if self.fold_unchanged then
+    conflict_text = conflict_text .. "  folded"
   end
   return conflict_text
 end
@@ -1642,6 +1689,16 @@ function Merge:render(opts)
     return true
   end
 
+  local preserved_open_intervals = nil
+  local preserved_cursor_line = nil
+  if self.fold_unchanged and self.rendered_result_buf == self.result_buf and #(self.fold_groups or {}) > 0 then
+    preserved_open_intervals = diff_fold.capture_open_intervals(self.result_win, self.fold_groups, "result")
+    if self.result_win and vim.api.nvim_win_is_valid(self.result_win) then
+      local ok_cur, cur = pcall(vim.api.nvim_win_get_cursor, self.result_win)
+      preserved_cursor_line = ok_cur and cur and cur[1] or nil
+    end
+  end
+
   self.row_space_dirty = false
   self.result_lines = next_result_lines
   self.number_width = ui.digits_of(math.max(#self.local_lines, #self.result_lines, #self.remote_lines))
@@ -1653,6 +1710,20 @@ function Merge:render(opts)
   end
   self.local_result_pair = left_pair
   self.result_remote_pair = right_pair
+
+  if self.fold_unchanged then
+    local fold_opts
+    if preserved_open_intervals or preserved_cursor_line then
+      fold_opts = {
+        side = "result",
+        open_intervals = preserved_open_intervals,
+        keep_unfolded_line = preserved_cursor_line,
+      }
+    end
+    self:apply_folds(fold_opts)
+  elseif #(self.fold_groups or {}) > 0 then
+    self:clear_folds()
+  end
 
   local ft = source_mod.detect_filetype(self.path)
   local local_source = source_for_pair(self.local_lines, self.path, source_label(self.path, "local"), ft, {
@@ -1697,6 +1768,7 @@ function Merge:render(opts)
     right_num = self.result_left_num_win,
     right = self.result_win,
   }, {
+    preserve_left_buffer_lines = true,
     preserve_right_buffer_lines = true,
     suppress_right_context_highlights = true,
     shared_result_right = true,
@@ -1715,6 +1787,7 @@ function Merge:render(opts)
     right_num = self.result_right_num_win,
     right = self.result_win,
   }, {
+    preserve_left_buffer_lines = true,
     preserve_right_buffer_lines = true,
     suppress_right_context_highlights = true,
     shared_result_right = true,
@@ -2031,9 +2104,12 @@ function Merge:align_hunk_item_viewports(item)
   local local_cursor = math.min(math.max(1, local_anchor or 1), math.max(1, vim.api.nvim_buf_line_count(self.local_buf)))
   local result_cursor = math.min(result_row, math.max(1, vim.api.nvim_buf_line_count(self.result_buf)))
   local remote_cursor = math.min(math.max(1, remote_anchor or 1), math.max(1, vim.api.nvim_buf_line_count(self.remote_buf)))
-  local local_topline = math.max(1, (local_anchor or 1) - context)
-  local result_topline = math.max(1, result_row - context)
-  local remote_topline = math.max(1, (remote_anchor or 1) - context)
+  local local_map = rowmap.get(self.local_win, { stale_ok = true })
+  local result_map = rowmap.get(self.result_win, { stale_ok = true })
+  local remote_map = rowmap.get(self.remote_win, { stale_ok = true })
+  local local_topline = local_map:line_at_row(math.max(1, local_map:first_row(local_anchor or 1) - context))
+  local result_topline = result_map:line_at_row(math.max(1, result_map:first_row(result_row) - context))
+  local remote_topline = remote_map:line_at_row(math.max(1, remote_map:first_row(remote_anchor or 1) - context))
 
   self:set_viewports(local_topline, result_topline, remote_topline)
   pcall(vim.api.nvim_win_set_cursor, self.local_win, { local_cursor, 0 })
@@ -2064,7 +2140,12 @@ function Merge:snap_to_cursor()
   local source_cursor = vim.api.nvim_win_get_cursor(source_win)
   local cursor_row = source_cursor[1]
   local topline = get_win_view_topline(source_win)
-  local offset = math.max(0, cursor_row - topline)
+  local local_map = rowmap.get(self.local_win, { stale_ok = true })
+  local result_map = rowmap.get(self.result_win, { stale_ok = true })
+  local remote_map = rowmap.get(self.remote_win, { stale_ok = true })
+  local source_map = source_win == self.local_win and local_map
+    or (source_win == self.remote_win and remote_map or result_map)
+  local offset = math.max(0, source_map:first_row(cursor_row) - source_map:first_row(topline))
 
   local local_meta = (self.local_result_pair and self.local_result_pair.view or {}).line_meta or {}
   local remote_meta = (self.result_remote_pair and self.result_remote_pair.view or {}).line_meta or {}
@@ -2093,12 +2174,12 @@ function Merge:snap_to_cursor()
   result_row = clamp(result_row, self.result_buf)
   remote_row = clamp(remote_row, self.remote_buf)
 
-  local function topline_for(row)
-    return math.max(1, row - offset)
+  local function topline_for(map, row)
+    return map:line_at_row(math.max(1, map:first_row(row) - offset))
   end
-  local local_topline = source_win == self.local_win and topline or topline_for(local_row)
-  local result_topline = source_win == self.result_win and topline or topline_for(result_row)
-  local remote_topline = source_win == self.remote_win and topline or topline_for(remote_row)
+  local local_topline = source_win == self.local_win and topline or topline_for(local_map, local_row)
+  local result_topline = source_win == self.result_win and topline or topline_for(result_map, result_row)
+  local remote_topline = source_win == self.remote_win and topline or topline_for(remote_map, remote_row)
 
   -- set_viewports parks each pane's cursor on its topline, so the focused
   -- pane's cursor must be restored to its original {row, col} afterwards.
@@ -2152,10 +2233,16 @@ function Merge:goto_document_edge(edge)
   local local_line = edge == "bottom" and local_count or 1
   local result_line = edge == "bottom" and result_count or 1
   local remote_line = edge == "bottom" and remote_count or 1
+  local local_map = rowmap.get(self.local_win, { stale_ok = true })
+  local result_map = rowmap.get(self.result_win, { stale_ok = true })
+  local remote_map = rowmap.get(self.remote_win, { stale_ok = true })
   -- As in Session:goto_document_edge: keep the panes level under 'scrolloff'.
-  local local_topline = edge == "bottom" and math.max(1, local_count - local_height + 1 + nvim.scrolloff_rows(self.local_win)) or 1
-  local result_topline = edge == "bottom" and math.max(1, result_count - result_height + 1 + nvim.scrolloff_rows(self.result_win)) or 1
-  local remote_topline = edge == "bottom" and math.max(1, remote_count - remote_height + 1 + nvim.scrolloff_rows(self.remote_win)) or 1
+  local local_topline = edge == "bottom"
+    and local_map:line_at_row(math.max(1, local_map:total_rows(local_count) - local_height + 1 + nvim.scrolloff_rows(self.local_win))) or 1
+  local result_topline = edge == "bottom"
+    and result_map:line_at_row(math.max(1, result_map:total_rows(result_count) - result_height + 1 + nvim.scrolloff_rows(self.result_win))) or 1
+  local remote_topline = edge == "bottom"
+    and remote_map:line_at_row(math.max(1, remote_map:total_rows(remote_count) - remote_height + 1 + nvim.scrolloff_rows(self.remote_win))) or 1
 
   self.selected_pair_hunk = {
     boundary = edge == "bottom" and "bottom" or "top",
@@ -2516,6 +2603,8 @@ function Merge:goto_queue_file(index, chunk_position, opts)
     panel_initial_selection = index,
     panel_message_lines = self.panel and self.panel.message_lines,
     panel_amend = self.panel and self.panel.amend == true,
+    fold_unchanged = self.fold_unchanged,
+    fold_context = self.fold_context,
   })
   if not session then
     nvim.notify_error(tostring(start_err or "unable to open changed file"))
@@ -2917,6 +3006,7 @@ function Merge:close(from_autocmd)
   panel_mod.save_draft(self)
   local result_status = self:result_status()
   self.disposed = true
+  diff_fold.unwatch(self)
   kitty.detach(self)
   self:clear_keymaps()
   if self.augroup then
@@ -2979,6 +3069,199 @@ function Merge:close(from_autocmd)
     end
   end
   events.emit("DiffBanditSessionClose", events.close_data(self))
+end
+
+function Merge:fold_windows()
+  return {
+    ["local"] = self.local_win,
+    result = self.result_win,
+    remote = self.remote_win,
+  }
+end
+
+function Merge:fold_settings()
+  local cfg = diff_fold.config(self.config)
+  return {
+    context = self.fold_context ~= nil and self.fold_context or cfg.context,
+    min_lines = cfg.min_lines,
+  }
+end
+
+function Merge:apply_folds(opts)
+  if self.disposed then
+    return
+  end
+  if not self.fold_unchanged then
+    self:clear_folds()
+    return
+  end
+  if not (self.local_result_pair and self.result_remote_pair) then
+    return
+  end
+  local settings = self:fold_settings()
+  local groups = diff_fold.compute_triples(self.local_result_pair.view, self.result_remote_pair.view, {
+    context = settings.context,
+    min_lines = settings.min_lines,
+    local_count = #(self.local_lines or {}),
+    result_count = #(self.result_lines or {}),
+    remote_count = #(self.remote_lines or {}),
+  })
+  local states = diff_fold.initial_states(groups, opts)
+  self.syncing_folds = true
+  for side, win in pairs(self:fold_windows()) do
+    if win and vim.api.nvim_win_is_valid(win) then
+      diff_fold.apply_window(win, groups, side, states)
+      rowmap.invalidate(win)
+    end
+  end
+  self.fold_groups = groups
+  self.fold_group_states = states
+  self.syncing_folds = false
+  diff_fold.watch(self, self:fold_windows())
+end
+
+function Merge:clear_folds()
+  if self.disposed then
+    return
+  end
+  self.syncing_folds = true
+  diff_fold.unwatch(self)
+  for _, win in pairs(self:fold_windows()) do
+    if win and vim.api.nvim_win_is_valid(win) then
+      diff_fold.clear_window(win)
+      rowmap.invalidate(win)
+    end
+  end
+  self.fold_groups = {}
+  self.fold_group_states = {}
+  self.syncing_folds = false
+end
+
+function Merge:sync_folds_from(win)
+  if self.disposed or self.syncing_folds or not self.fold_unchanged then
+    return false
+  end
+  local side
+  if win == self.local_win then
+    side = "local"
+  elseif win == self.result_win then
+    side = "result"
+  elseif win == self.remote_win then
+    side = "remote"
+  else
+    return false
+  end
+  self.syncing_folds = true
+  local changed, turned_off = diff_fold.sync_from_window(
+    win,
+    side,
+    self:fold_windows(),
+    self.fold_groups,
+    self.fold_group_states
+  )
+  self.syncing_folds = false
+  if turned_off then
+    self:set_fold_unchanged(false)
+    return true
+  end
+  if changed then
+    for _, w in pairs(self:fold_windows()) do
+      if w and vim.api.nvim_win_is_valid(w) then
+        rowmap.invalidate(w)
+      end
+    end
+    self:render({ force_viewport = true })
+    self:sync_gutter_viewports()
+    self:render_headers()
+    return true
+  end
+  return false
+end
+
+function Merge:set_fold_unchanged(enabled, opts)
+  if self.disposed then
+    return false
+  end
+  opts = opts or {}
+  if opts.context ~= nil then
+    self.fold_context = math.max(0, math.floor(tonumber(opts.context) or 0))
+  end
+
+  local focused_win = vim.api.nvim_get_current_win()
+  local anchor_win = (focused_win == self.local_win or focused_win == self.result_win or focused_win == self.remote_win)
+    and focused_win
+    or (self.last_content_win and vim.api.nvim_win_is_valid(self.last_content_win) and self.last_content_win)
+    or self.result_win
+  local anchor_cursor = anchor_win and vim.api.nvim_win_is_valid(anchor_win)
+    and vim.api.nvim_win_get_cursor(anchor_win) or { 1, 0 }
+  local anchor_topline_before = anchor_win and get_win_view_topline(anchor_win) or 1
+  local anchor_map_before = rowmap.get(anchor_win, { stale_ok = true })
+  local screen_offset = math.max(0,
+    anchor_map_before:first_row(anchor_cursor[1]) - anchor_map_before:first_row(anchor_topline_before))
+
+  self.fold_unchanged = enabled == true
+  if self.fold_unchanged then
+    self:apply_folds()
+  else
+    self:clear_folds()
+  end
+
+  self:render({ force_viewport = true })
+
+  -- Align all three panes on the anchor line at the same screen offset.
+  local local_meta = (self.local_result_pair and self.local_result_pair.view or {}).line_meta or {}
+  local remote_meta = (self.result_remote_pair and self.result_remote_pair.view or {}).line_meta or {}
+  local cursor_row = anchor_cursor[1]
+  local local_row, result_row, remote_row
+  if anchor_win == self.local_win then
+    local_row = cursor_row
+    result_row = view_builder.counterpart_row(local_meta, "left", local_row)
+    remote_row = view_builder.counterpart_row(remote_meta, "right", result_row)
+  elseif anchor_win == self.remote_win then
+    remote_row = cursor_row
+    result_row = view_builder.counterpart_row(remote_meta, "left", remote_row)
+    local_row = view_builder.counterpart_row(local_meta, "right", result_row)
+  else
+    result_row = cursor_row
+    local_row = view_builder.counterpart_row(local_meta, "right", result_row)
+    remote_row = view_builder.counterpart_row(remote_meta, "right", result_row)
+  end
+
+  local function clamp(row, buf)
+    return math.min(math.max(1, row or 1), math.max(1, vim.api.nvim_buf_line_count(buf)))
+  end
+  local_row = clamp(local_row, self.local_buf)
+  result_row = clamp(result_row, self.result_buf)
+  remote_row = clamp(remote_row, self.remote_buf)
+
+  local local_map = rowmap.get(self.local_win)
+  local result_map = rowmap.get(self.result_win)
+  local remote_map = rowmap.get(self.remote_win)
+  local local_topline = local_map:line_at_row(math.max(1, local_map:first_row(local_row) - screen_offset))
+  local result_topline = result_map:line_at_row(math.max(1, result_map:first_row(result_row) - screen_offset))
+  local remote_topline = remote_map:line_at_row(math.max(1, remote_map:first_row(remote_row) - screen_offset))
+
+  self:set_viewports(local_topline, result_topline, remote_topline)
+  local function pane_cursor(win, row)
+    if win == anchor_win then
+      return anchor_cursor
+    end
+    return { row, 0 }
+  end
+  pcall(vim.api.nvim_win_set_cursor, self.local_win, pane_cursor(self.local_win, local_row))
+  pcall(vim.api.nvim_win_set_cursor, self.result_win, pane_cursor(self.result_win, result_row))
+  pcall(vim.api.nvim_win_set_cursor, self.remote_win, pane_cursor(self.remote_win, remote_row))
+  self:set_viewports(local_topline, result_topline, remote_topline, { preserve_cursor = true })
+  self:rerender_pair_viewports()
+  if focused_win and vim.api.nvim_win_is_valid(focused_win) and focused_win ~= vim.api.nvim_get_current_win() then
+    pcall(vim.api.nvim_set_current_win, focused_win)
+  end
+  self:render_headers()
+  return true
+end
+
+function Merge:toggle_fold_unchanged()
+  return self:set_fold_unchanged(not self.fold_unchanged)
 end
 
 return Merge

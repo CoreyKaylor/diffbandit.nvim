@@ -61,8 +61,8 @@ local hidden_split = "VertSplit:DiffBanditHiddenSplit,WinSeparator:DiffBanditHid
 M.winhl = {
   split = split,
   hidden_split = hidden_split,
-  source = split .. ",CursorLine:DiffBanditCursorLine,SignColumn:DiffBanditSignColumn",
-  hidden_source = hidden_split .. ",CursorLine:DiffBanditCursorLine,SignColumn:DiffBanditSignColumn",
+  source = split .. ",CursorLine:DiffBanditCursorLine,SignColumn:DiffBanditSignColumn,Folded:DiffBanditFold",
+  hidden_source = hidden_split .. ",CursorLine:DiffBanditCursorLine,SignColumn:DiffBanditSignColumn,Folded:DiffBanditFold",
   gutter = "Normal:DiffBanditConnectorContext,NormalNC:DiffBanditConnectorContext,"
     .. "WinBar:DiffBanditConnectorContext,WinBarNC:DiffBanditConnectorContext,"
     .. split .. ",CursorLine:DiffBanditCursorLine",
@@ -89,6 +89,23 @@ M.win_opts = {}
 function M.hidden_separator_fillchars()
   local chars = vim.opt_global.fillchars:get()
   chars.vert = " "
+  local parts = {}
+  for key, value in pairs(chars) do
+    parts[#parts + 1] = key .. ":" .. value
+  end
+  table.sort(parts)
+  return table.concat(parts, ",")
+end
+
+--- Window-local 'fillchars' for a folded source pane: blanks `fold` so the
+--- foldtext bar has clean background padding instead of trailing dashes,
+--- and keeps `vert` blank when the pane's separator is hidden.
+function M.fold_fillchars(hide_vert)
+  local chars = vim.opt_global.fillchars:get()
+  chars.fold = " "
+  if hide_vert then
+    chars.vert = " "
+  end
   local parts = {}
   for key, value in pairs(chars) do
     parts[#parts + 1] = key .. ":" .. value

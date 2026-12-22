@@ -7,6 +7,7 @@
 :DiffBandit-compare	diffbandit.txt	/*:DiffBandit-compare*
 :DiffBandit-current	diffbandit.txt	/*:DiffBandit-current*
 :DiffBandit-diff	diffbandit.txt	/*:DiffBandit-diff*
+:DiffBandit-fold	diffbandit.txt	/*:DiffBandit-fold*
 :DiffBandit-folder	diffbandit.txt	/*:DiffBandit-folder*
 :DiffBandit-from-diff	diffbandit.txt	/*:DiffBandit-from-diff*
 :DiffBandit-git	diffbandit.txt	/*:DiffBandit-git*
@@ -87,6 +88,7 @@ diffbandit-g>	diffbandit.txt	/*diffbandit-g>*
 diffbandit-g?	diffbandit.txt	/*diffbandit-g?*
 diffbandit-gf	diffbandit.txt	/*diffbandit-gf*
 diffbandit-git	diffbandit.txt	/*diffbandit-git*
+diffbandit-gzf	diffbandit.txt	/*diffbandit-gzf*
 diffbandit-gzg	diffbandit.txt	/*diffbandit-gzg*
 diffbandit-gzp	diffbandit.txt	/*diffbandit-gzp*
 diffbandit-hg	diffbandit.txt	/*diffbandit-hg*
