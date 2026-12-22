@@ -1187,13 +1187,13 @@ local function set_selected(root, path, selected)
 end
 
 local function is_selected(root, entry)
-  return (selected_files[root] or {})[normalize_path(entry.path)] == true
+  return not entry.unmerged and (selected_files[root] or {})[normalize_path(entry.path)] == true
 end
 
 function M.file_stage_states(root, entries)
   local states = {}
   for index, entry in ipairs(entries or {}) do
-    local selected = entry and entry.path and not entry.unmerged and is_selected(root, entry)
+    local selected = entry and entry.path and is_selected(root, entry)
     states[index] = selected and "staged" or "unstaged"
   end
   return states
@@ -1206,6 +1206,16 @@ end
 
 function M.snapshot_has_staged_changes()
   return false
+end
+
+function M.has_staged_changes(root, path)
+  local sel = selected_files[root]
+  return sel ~= nil and sel[normalize_path(path)] == true
+end
+
+function M.has_any_staged_changes(root)
+  local sel = selected_files[root]
+  return sel ~= nil and next(sel) ~= nil
 end
 
 function M.file_stage_state(root, entry)
@@ -1280,6 +1290,7 @@ function M.delete_untracked_file(root, entry)
   local ok, err = git.delete_untracked_file(root, entry)
   if ok and entry and entry.path then
     set_selected(root, entry.path, false)
+    bump_generation()
   end
   return ok, err
 end
@@ -1351,7 +1362,8 @@ local function plan_commit(root, entries)
   for _, entry in ipairs(entries) do
     if is_selected(root, entry) then
       table.insert(plan.paths, entry.path)
-      if entry.old_path and entry.old_path ~= entry.path then
+      -- Renames only: a copy's source may have edits of its own.
+      if entry.status == "R" and entry.old_path then
         table.insert(plan.paths, entry.old_path)
       end
       if entry.untracked then
