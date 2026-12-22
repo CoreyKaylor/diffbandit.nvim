@@ -123,7 +123,9 @@ case "$sub" in
     esac
     ;;
   log)
-    if [[ "$*" == *"{node}\n"* ]]; then
+    if [[ "$*" == *"-r p2() -T {node}"* ]]; then
+      : # not merging
+    elif [[ "$*" == *"{node}\n"* ]]; then
       if [[ "$*" == *"only("* ]]; then
         echo %q
       elif [[ "$*" == *"ancestor("* ]]; then
@@ -275,7 +277,7 @@ esac
 
     local commit_ok, commit_err = vcs.commit(dir, "feat: test hg commit")
     assert_eq(commit_ok, true, "hg commit succeeds: " .. tostring(commit_err))
-    assert_eq(vcs.has_any_staged_changes(dir), false, "selection cleared after commit")
+    assert_eq(vcs.file_stage_state(dir, by_path["app.lua"].entry), "unstaged", "selection cleared after commit")
     local logged = table.concat(vim.fn.readfile(call_log), "\n")
     assert_eq(logged:find("add -- new_file.txt", 1, true) ~= nil, true, "commit runs hg add on selected untracked files")
     assert_eq(logged:find("commit -m feat: test hg commit -- app.lua new_file.txt", 1, true) ~= nil, true,
@@ -420,6 +422,10 @@ esac
       assert_eq(qerr, nil, "real hg queue succeeds")
       assert_eq(q.vcs, "hg", "real queue is hg")
       assert_eq(#q.entries, 2, "real hg queue sees modified + untracked file")
+
+      local none_ok, none_err = vcs.commit(real_dir, "nothing selected")
+      assert_eq(none_ok, false, "real hg commit refuses when nothing is selected")
+      assert_eq(none_err:find("no files selected", 1, true) ~= nil, true, "refusal explains how to select")
 
       -- File-level commit of a.txt only (leaving c.txt untracked).
       assert_eq((vcs.stage_file(real_dir, { path = "a.txt" })), true, "select a.txt")
