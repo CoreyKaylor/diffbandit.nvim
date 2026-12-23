@@ -1181,30 +1181,20 @@ end
 -- ---------------------------------------------------------------------------
 -- File-level commit selection & worktree actions (no hunk staging)
 
-local function selection_for(root)
+local function set_selected(root, path, selected)
   selected_files[root] = selected_files[root] or {}
-  return selected_files[root]
+  selected_files[root][normalize_path(path)] = selected or nil
+end
+
+local function is_selected(root, entry)
+  return not entry.unmerged and (selected_files[root] or {})[normalize_path(entry.path)] == true
 end
 
 function M.file_stage_states(root, entries)
-  local sel = selected_files[root]
   local states = {}
-  local present = {}
   for index, entry in ipairs(entries or {}) do
-    local path = entry and entry.path
-    if path then
-      present[path] = true
-      states[index] = (sel and sel[path]) and "staged" or "unstaged"
-    else
-      states[index] = "unstaged"
-    end
-  end
-  if sel then
-    for path in pairs(sel) do
-      if not present[path] then
-        sel[path] = nil
-      end
-    end
+    local selected = entry and entry.path and is_selected(root, entry)
+    states[index] = selected and "staged" or "unstaged"
   end
   return states
 end
@@ -1232,14 +1222,14 @@ function M.file_stage_state(root, entry)
   if not entry or not entry.path then
     return "unstaged"
   end
-  return M.has_staged_changes(root, entry.path) and "staged" or "unstaged"
+  return is_selected(root, entry) and "staged" or "unstaged"
 end
 
 function M.stage_file(root, entry)
   if not entry or not entry.path then
     return false, "no file entry to select"
   end
-  selection_for(root)[normalize_path(entry.path)] = true
+  set_selected(root, entry.path, true)
   bump_generation()
   return true, nil
 end
@@ -1248,10 +1238,7 @@ function M.unstage_file(root, entry)
   if not entry or not entry.path then
     return false, "no file entry to deselect"
   end
-  local sel = selected_files[root]
-  if sel then
-    sel[normalize_path(entry.path)] = nil
-  end
+  set_selected(root, entry.path, false)
   bump_generation()
   return true, nil
 end
@@ -1291,7 +1278,7 @@ function M.discard_worktree_file(root, entry)
   if err then
     return false, err
   end
-  M.unstage_file(root, entry)
+  set_selected(root, entry.path, false)
   bump_generation()
   vim.schedule(function()
     pcall(vim.cmd, "checktime")
@@ -1302,7 +1289,8 @@ end
 function M.delete_untracked_file(root, entry)
   local ok, err = git.delete_untracked_file(root, entry)
   if ok and entry and entry.path then
-    M.unstage_file(root, entry)
+    set_selected(root, entry.path, false)
+    bump_generation()
   end
   return ok, err
 end
@@ -1363,8 +1351,90 @@ function M.amend_base(root)
   return meta.parents[1], nil
 end
 
+-- Sorts the working changes into what `hg commit` needs to know.
+local function plan_commit(root, entries)
+  local plan = {
+    paths = {}, -- every selected path, including rename sources
+    to_add = {}, -- selected untracked files
+    to_remove = {}, -- selected files missing from disk
+    partial = false, -- a tracked change is left out
+  }
+  for _, entry in ipairs(entries) do
+    if is_selected(root, entry) then
+      table.insert(plan.paths, entry.path)
+      -- Renames only: a copy's source may have edits of its own.
+      if entry.status == "R" and entry.old_path then
+        table.insert(plan.paths, entry.old_path)
+      end
+      if entry.untracked then
+        table.insert(plan.to_add, entry.path)
+      elseif entry.raw_status == "!" then
+        table.insert(plan.to_remove, entry.path)
+      end
+    elseif not entry.untracked then
+      plan.partial = true
+    end
+  end
+  return plan
+end
+
+local function is_merging(root)
+  local out, err = hg_output(root, { "log", "-r", "p2()", "-T", "{node}" })
+  if not out then
+    return nil, err
+  end
+  return trim(out) ~= "", nil
+end
+
+-- Returns why the plan cannot be committed, or nil.
+local function commit_refusal(plan, merging, amend, change_count)
+  if merging then
+    return plan.partial and "Mercurial cannot partially commit a merge; select every changed file" or nil
+  end
+  if amend or #plan.paths > 0 then
+    return nil
+  end
+  return change_count > 0 and "no files selected; select files with <Space> first" or "nothing to commit"
+end
+
+-- Tells hg about new and deleted files before committing them.
+local function track_files(root, plan)
+  if #plan.to_add > 0 then
+    local args = vim.list_extend({ "add", "--" }, plan.to_add)
+    local _, err = hg_output(root, args)
+    if err then
+      return err
+    end
+  end
+  if #plan.to_remove > 0 then
+    local args = vim.list_extend({ "remove", "--after", "--" }, plan.to_remove)
+    local _, err = hg_output(root, args)
+    if err then
+      return err
+    end
+  end
+  return nil
+end
+
+local function commit_args(plan, message, amend)
+  local args = { "commit", "-m", message }
+  if amend then
+    table.insert(args, "--amend")
+  end
+  -- Name files only when leaving some out: hg rejects file names in a merge.
+  if not plan.partial then
+    return args
+  end
+  if #plan.paths == 0 then
+    -- Amend with nothing selected: change the message only.
+    return vim.list_extend(args, { "-X", "glob:**" })
+  end
+  table.insert(args, "--")
+  return vim.list_extend(args, plan.paths)
+end
+
 function M.commit(root, message, opts)
-  opts = opts or {}
+  local amend = (opts or {}).amend
   message = message or ""
   if trim(message) == "" then
     return false, "commit message cannot be empty"
@@ -1373,52 +1443,27 @@ function M.commit(root, message, opts)
     return false, "merge conflicts must be resolved before committing"
   end
 
-  local entries = list_working_changes(root, { include_untracked = true }) or {}
-  local sel = selected_files[root] or {}
-  local chosen = {}
-  local untracked_to_add = {}
-  local has_tracked = false
-
-  for _, entry in ipairs(entries) do
-    if not entry.untracked then
-      has_tracked = true
-    end
-    if sel[entry.path] then
-      chosen[#chosen + 1] = entry.path
-      if entry.old_path and entry.old_path ~= entry.path then
-        chosen[#chosen + 1] = entry.old_path
-      end
-      if entry.untracked then
-        untracked_to_add[#untracked_to_add + 1] = entry.path
-      end
-    end
+  -- A failed status must not fall through to committing everything.
+  local entries, status_err = list_working_changes(root, { include_untracked = true })
+  if not entries then
+    return false, status_err
+  end
+  local merging, merge_err = is_merging(root)
+  if merging == nil then
+    return false, merge_err
   end
 
-  if #untracked_to_add > 0 then
-    local add_args = { "add", "--" }
-    vim.list_extend(add_args, untracked_to_add)
-    local _, add_err = hg_output(root, add_args)
-    if add_err then
-      return false, add_err
-    end
+  local plan = plan_commit(root, entries)
+  local refusal = commit_refusal(plan, merging, amend, #entries)
+  if refusal then
+    return false, refusal
   end
 
-  local args = { "commit" }
-  if opts.amend then
-    args[#args + 1] = "--amend"
-  elseif #chosen == 0 and not has_tracked then
-    return false, #entries > 0
-      and "nothing staged to commit; select untracked files with <Space> first"
-      or "nothing to commit"
+  local track_err = track_files(root, plan)
+  if track_err then
+    return false, track_err
   end
-  args[#args + 1] = "-m"
-  args[#args + 1] = message
-  if #chosen > 0 then
-    args[#args + 1] = "--"
-    vim.list_extend(args, chosen)
-  end
-
-  local _, err = hg_output(root, args)
+  local _, err = hg_output(root, commit_args(plan, message, amend))
   if err then
     return false, err
   end

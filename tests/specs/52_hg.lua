@@ -123,7 +123,9 @@ case "$sub" in
     esac
     ;;
   log)
-    if [[ "$*" == *"{node}\n"* ]]; then
+    if [[ "$*" == *"-r p2() -T {node}"* ]]; then
+      : # not merging
+    elif [[ "$*" == *"{node}\n"* ]]; then
       if [[ "$*" == *"only("* ]]; then
         echo %q
       elif [[ "$*" == *"ancestor("* ]]; then
@@ -275,7 +277,7 @@ esac
 
     local commit_ok, commit_err = vcs.commit(dir, "feat: test hg commit")
     assert_eq(commit_ok, true, "hg commit succeeds: " .. tostring(commit_err))
-    assert_eq(vcs.has_any_staged_changes(dir), false, "selection cleared after commit")
+    assert_eq(vcs.file_stage_state(dir, by_path["app.lua"].entry), "unstaged", "selection cleared after commit")
     local logged = table.concat(vim.fn.readfile(call_log), "\n")
     assert_eq(logged:find("add -- new_file.txt", 1, true) ~= nil, true, "commit runs hg add on selected untracked files")
     assert_eq(logged:find("commit -m feat: test hg commit -- app.lua new_file.txt", 1, true) ~= nil, true,
@@ -392,6 +394,109 @@ esac
     error(err)
   end
 
+  do
+    local root = vim.fn.tempname()
+    vim.fn.mkdir(root, "p")
+    local shim = root .. "/hg.sh"
+    vim.fn.writefile({
+      "#!/usr/bin/env bash",
+      "dir=" .. vim.fn.shellescape(root),
+      "shift # --noninteractive",
+      'echo "$*" >> "$dir/calls"',
+      'if [[ -e "$dir/fail_$1" ]]; then echo "$1 failed" >&2; exit 1; fi',
+      'case "$1" in',
+      '  status) cat "$dir/status" ;;',
+      '  log) cat "$dir/p2" ;;',
+      "esac",
+    }, shim)
+    vim.fn.setfperm(shim, "rwxr-xr-x")
+    local saved_hg = vim.env.DIFFBANDIT_HG_BIN
+    vim.env.DIFFBANDIT_HG_BIN = shim
+
+    local function given(status, p2)
+      for _, path in ipairs({ "a", "b", "gone", "copy", "src" }) do
+        hg.unstage_file(root, { path = path })
+      end
+      vim.fn.writefile(status, root .. "/status")
+      vim.fn.writefile({ p2 or "" }, root .. "/p2", "b")
+      vim.fn.delete(root .. "/calls")
+    end
+    local function select_files(...)
+      for _, path in ipairs({ ... }) do
+        hg.stage_file(root, { path = path })
+      end
+    end
+    local function calls(command)
+      local found = {}
+      local lines = vim.fn.filereadable(root .. "/calls") == 1 and vim.fn.readfile(root .. "/calls") or {}
+      for _, line in ipairs(lines) do
+        if vim.split(line, " ")[1] == command then
+          found[#found + 1] = line
+        end
+      end
+      return table.concat(found, "; ")
+    end
+
+    local shim_ok, shim_err = pcall(function()
+      given({ "M a" })
+      local ok, err = hg.commit(root, "msg")
+      assert_eq(ok, false, "commit with nothing selected is refused")
+      assert_eq(err:find("no files selected", 1, true) ~= nil, true, "refusal explains how to select")
+      assert_eq(calls("commit"), "", "nothing selected never runs hg commit")
+
+      given({ "! gone" })
+      select_files("gone")
+      assert_eq((hg.commit(root, "msg")), true, "selected missing file commits")
+      assert_eq(calls("remove"), "remove --after -- gone", "missing file is recorded as removed")
+
+      given({ "M a" })
+      assert_eq((hg.commit(root, "msg", { amend = true })), true, "amend with nothing selected succeeds")
+      assert_eq(calls("commit"), "commit -m msg --amend -X glob:**", "amend with nothing selected is message only")
+
+      given({ "M a", "M b" }, "3333333333333333333333333333333333333333")
+      select_files("a")
+      local partial_ok, partial_err = hg.commit(root, "msg")
+      assert_eq(partial_ok, false, "partial merge commit is refused")
+      assert_eq(partial_err:find("merge", 1, true) ~= nil, true, "refusal mentions the merge")
+      assert_eq(calls("commit"), "", "partial merge never runs hg commit")
+      select_files("b")
+      assert_eq((hg.commit(root, "msg")), true, "full merge commit succeeds")
+      assert_eq(calls("commit"), "commit -m msg", "merge commit names no files")
+
+      given({ "M src", "A copy", "  src" })
+      select_files("copy")
+      assert_eq((hg.commit(root, "msg")), true, "copy commits on its own")
+      assert_eq(calls("commit"), "commit -m msg -- copy", "unselected copy source stays out")
+
+      given({ "M a" })
+      select_files("a", "b")
+      hg.file_stage_states(root, { { path = "a" } })
+      assert_eq(hg.file_stage_state(root, { path = "b" }), "staged", "selection survives a subset view")
+      assert_eq(hg.has_staged_changes(root, "b"), true, "has_staged_changes reads the selection")
+      assert_eq(hg.has_any_staged_changes(root), true, "has_any_staged_changes reads the selection")
+      local conflict = { path = "a", unmerged = true }
+      assert_eq(hg.file_stage_states(root, { conflict })[1], "unstaged", "unmerged entry is unstaged in lists")
+      assert_eq(hg.file_stage_state(root, conflict), "unstaged", "unmerged entry is unstaged on its own")
+
+      for _, command in ipairs({ "status", "log" }) do
+        given({ "M a" })
+        select_files("a")
+        vim.fn.writefile({}, root .. "/fail_" .. command)
+        local failed_ok, failed_err = hg.commit(root, "msg")
+        vim.fn.delete(root .. "/fail_" .. command)
+        assert_eq(failed_ok, false, "commit fails when hg " .. command .. " fails")
+        assert_eq(failed_err, command .. " failed", "hg " .. command .. " error is reported")
+        assert_eq(calls("commit"), "", "failed hg " .. command .. " never commits")
+      end
+    end)
+
+    vim.env.DIFFBANDIT_HG_BIN = saved_hg
+    vim.fn.delete(root, "rf")
+    if not shim_ok then
+      error(shim_err)
+    end
+  end
+
   -- 3. Real Mercurial CLI end-to-end tests (runs automatically when `hg` is on PATH, e.g. CI).
   if vim.fn.executable("hg") == 1 then
     local real_dir = vim.fn.tempname()
@@ -420,6 +525,10 @@ esac
       assert_eq(qerr, nil, "real hg queue succeeds")
       assert_eq(q.vcs, "hg", "real queue is hg")
       assert_eq(#q.entries, 2, "real hg queue sees modified + untracked file")
+
+      local none_ok, none_err = vcs.commit(real_dir, "nothing selected")
+      assert_eq(none_ok, false, "real hg commit refuses when nothing is selected")
+      assert_eq(none_err:find("no files selected", 1, true) ~= nil, true, "refusal explains how to select")
 
       -- File-level commit of a.txt only (leaving c.txt untracked).
       assert_eq((vcs.stage_file(real_dir, { path = "a.txt" })), true, "select a.txt")
@@ -468,6 +577,21 @@ esac
       local mres_ok, mres_err = mhost.resolve({ root = real_dir, path = "a.txt" }, "alpha\nBOTH\ngamma\n")
       assert_eq(mres_ok, true, "real hg merge_host.resolve succeeds: " .. tostring(mres_err))
       assert_eq(vcs.has_unmerged(real_dir), false, "real hg conflict marked resolved")
+
+      for _, entry in ipairs(assert(vcs.queue({ root = real_dir }, config_mod.defaults().git)).entries) do
+        if not entry.untracked then
+          vcs.stage_file(real_dir, entry)
+        end
+      end
+      local merged_ok, merged_err = vcs.commit(real_dir, "merge commit")
+      assert_eq(merged_ok, true, "real hg merge commit succeeds: " .. tostring(merged_err))
+      assert_eq(vim.trim(hg_run("log", "-r", "p2(.)", "-T", "x").stdout), "x", "real hg commit has two parents")
+
+      vim.fn.writefile({ "dirty" }, real_dir .. "/a.txt")
+      local amend_ok, amend_err = vcs.commit(real_dir, "reworded", { amend = true })
+      assert_eq(amend_ok, true, "real hg message-only amend succeeds: " .. tostring(amend_err))
+      assert_eq(vcs.last_commit_message(real_dir), "reworded", "real hg amend changed the message")
+      assert_eq(vim.trim(hg_run("status", "-mard").stdout), "M a.txt", "real hg amend left the edit uncommitted")
     end)
 
     vim.fn.delete(real_dir, "rf")
