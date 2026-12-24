@@ -6,6 +6,7 @@ local nvim = require("diffbandit.util.nvim")
 local document = require("diffbandit.util.document")
 local config_mod = require("diffbandit.config")
 local layout = require("diffbandit.util.layout")
+local smooth_scroll = require("diffbandit.util.smooth_scroll")
 local winbar = require("diffbandit.util.winbar")
 
 local set_buffer_options = nvim.set_buffer_options
@@ -212,6 +213,7 @@ local function create_buffers(session)
         swapfile = false,
         modifiable = false,
       })
+      smooth_scroll.disable_chrome(buf)
     end
   end
 

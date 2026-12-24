@@ -6,6 +6,7 @@
 -- state across sibling panes so every pane keeps identical screen-row height.
 local config_mod = require("diffbandit.config")
 local layout = require("diffbandit.util.layout")
+local smooth_scroll = require("diffbandit.util.smooth_scroll")
 local ui = require("diffbandit.util.ui")
 
 local M = {}
@@ -274,20 +275,22 @@ function M.apply_window(win, groups, side, states, opts)
   vim.api.nvim_set_option_value("foldenable", true, { scope = "local", win = win })
   vim.api.nvim_set_option_value("fillchars", layout.fold_fillchars(opts.hide_vert), { scope = "local", win = win })
 
-  pcall(vim.api.nvim_win_call, win, function()
-    local view = vim.fn.winsaveview()
-    vim.cmd("silent! normal! zE")
-    for _, g in ipairs(groups or {}) do
-      local r = g[side]
-      if r and r.start >= 1 and r.finish <= line_count and r.finish > r.start then
-        ranges[#ranges + 1] = { start = r.start, finish = r.finish }
-        vim.cmd(string.format("silent %d,%dfold", r.start, r.finish))
-        if states[g.id] == false then
-          vim.cmd(string.format("silent %d,%dfoldopen!", r.start, r.finish))
+  smooth_scroll.sync_scroll(win, function()
+    pcall(vim.api.nvim_win_call, win, function()
+      local view = vim.fn.winsaveview()
+      vim.cmd("silent! normal! zE")
+      for _, g in ipairs(groups or {}) do
+        local r = g[side]
+        if r and r.start >= 1 and r.finish <= line_count and r.finish > r.start then
+          ranges[#ranges + 1] = { start = r.start, finish = r.finish }
+          vim.cmd(string.format("silent %d,%dfold", r.start, r.finish))
+          if states[g.id] == false then
+            vim.cmd(string.format("silent %d,%dfoldopen!", r.start, r.finish))
+          end
         end
       end
-    end
-    pcall(vim.fn.winrestview, view)
+      pcall(vim.fn.winrestview, view)
+    end)
   end)
 
   vim.w[win].diffbandit_fold_ranges = ranges
@@ -300,10 +303,12 @@ function M.clear_window(win, opts)
     return
   end
   opts = opts or {}
-  pcall(vim.api.nvim_win_call, win, function()
-    local view = vim.fn.winsaveview()
-    vim.cmd("silent! normal! zE")
-    pcall(vim.fn.winrestview, view)
+  smooth_scroll.sync_scroll(win, function()
+    pcall(vim.api.nvim_win_call, win, function()
+      local view = vim.fn.winsaveview()
+      vim.cmd("silent! normal! zE")
+      pcall(vim.fn.winrestview, view)
+    end)
   end)
   vim.api.nvim_set_option_value("foldenable", false, { scope = "local", win = win })
   vim.api.nvim_set_option_value("foldmethod", "manual", { scope = "local", win = win })
@@ -355,25 +360,27 @@ function M.sync_from_window(source_win, source_side, windows_by_side, groups, st
     if side ~= source_side and win and vim.api.nvim_win_is_valid(win) then
       local buf = vim.api.nvim_win_get_buf(win)
       local line_count = vim.api.nvim_buf_line_count(buf)
-      pcall(vim.api.nvim_win_call, win, function()
-        local view = vim.fn.winsaveview()
-        for _, item in ipairs(changed_groups) do
-          local r = item.group[side]
-          if r and r.start >= 1 and r.finish <= line_count and r.finish > r.start then
-            local is_closed = vim.fn.foldclosed(r.start) ~= -1
-            if item.closed and not is_closed then
-              -- Re-create if the user deleted it, else close the existing fold.
-              if vim.fn.foldlevel(r.start) == 0 then
-                pcall(vim.cmd, string.format("silent %d,%dfold", r.start, r.finish))
-              else
-                pcall(vim.cmd, string.format("silent %d,%dfoldclose", r.start, r.finish))
+      smooth_scroll.sync_scroll(win, function()
+        pcall(vim.api.nvim_win_call, win, function()
+          local view = vim.fn.winsaveview()
+          for _, item in ipairs(changed_groups) do
+            local r = item.group[side]
+            if r and r.start >= 1 and r.finish <= line_count and r.finish > r.start then
+              local is_closed = vim.fn.foldclosed(r.start) ~= -1
+              if item.closed and not is_closed then
+                -- Re-create if the user deleted it, else close the existing fold.
+                if vim.fn.foldlevel(r.start) == 0 then
+                  pcall(vim.cmd, string.format("silent %d,%dfold", r.start, r.finish))
+                else
+                  pcall(vim.cmd, string.format("silent %d,%dfoldclose", r.start, r.finish))
+                end
+              elseif not item.closed and is_closed then
+                pcall(vim.cmd, string.format("silent %d,%dfoldopen!", r.start, r.finish))
               end
-            elseif not item.closed and is_closed then
-              pcall(vim.cmd, string.format("silent %d,%dfoldopen!", r.start, r.finish))
             end
           end
-        end
-        pcall(vim.fn.winrestview, view)
+          pcall(vim.fn.winrestview, view)
+        end)
       end)
       bump_fold_version(win)
     end

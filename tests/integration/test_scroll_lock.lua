@@ -401,4 +401,244 @@ T["merge: windo scrollbind leaves gutters to DiffBandit"] = function()
   MiniTest.expect.equality(wins.remote_num_win.top, wins.remote_win.top)
 end
 
+-- Issue #60: DiffBandit keeps smooth scrolling (e.g. snacks.scroll) working on
+-- the user-scrolled pane while preventing competing rewind/animations on the
+-- scroll-locked follower pane, gutters, or programmatic hunk jumps.
+T["scroll lock works smoothly alongside snacks.scroll"] = function()
+  local dir = child_mod.case_dir("scroll-lock-snacks")
+  local left, right = dir .. "/left.txt", dir .. "/right.txt"
+  vim.fn.writefile(left_lines(), left)
+  vim.fn.writefile(right_lines(), right)
+  child:start()
+  -- Faithful snacks.scroll harness: hooks WinScrolled, rewinds topline to
+  -- state.current, animates step-by-step via timer + <C-e>/<C-y>, and checks
+  -- vim.b[buf].snacks_scroll ~= false.
+  child:lua([[
+    local M = { enabled = true, anim_starts = {}, anim_frames = {} }
+    local states = {}
+    function M.is_animating()
+      for _, st in pairs(states) do
+        if st.timer then
+          return true
+        end
+      end
+      return false
+    end
+    local SCROLL_DOWN = vim.keycode("<C-e>")
+    local SCROLL_UP = vim.keycode("<C-y>")
+    local function is_enabled(buf)
+      return M.enabled
+        and buf
+        and vim.g.snacks_scroll ~= false
+        and vim.b[buf].snacks_scroll ~= false
+        and vim.bo[buf].buftype ~= "terminal"
+    end
+    local State = {}
+    State.__index = State
+    function State:valid()
+      return M.enabled
+        and states[self.win] == self
+        and vim.api.nvim_win_is_valid(self.win)
+        and vim.api.nvim_buf_is_valid(self.buf)
+        and vim.api.nvim_win_get_buf(self.win) == self.buf
+    end
+    function State:wo(opts)
+      if not opts then
+        if vim.api.nvim_win_is_valid(self.win) then
+          for k, v in pairs(self._wo) do vim.wo[self.win][k] = v end
+        end
+        self._wo = {}
+      else
+        for k, v in pairs(opts) do
+          self._wo[k] = self._wo[k] or vim.wo[self.win][k]
+          vim.wo[self.win][k] = v
+        end
+      end
+    end
+    function State:stop()
+      self:wo()
+      if self.timer then
+        self.timer:stop()
+        self.timer:close()
+        self.timer = nil
+      end
+    end
+    function State:update()
+      if vim.api.nvim_win_is_valid(self.win) then
+        self.current = vim.api.nvim_win_call(self.win, vim.fn.winsaveview)
+      end
+    end
+    function State.get(win)
+      local buf = vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win)
+      if not buf or not is_enabled(buf) then
+        states[win] = nil
+        return nil
+      end
+      local view = vim.api.nvim_win_call(win, vim.fn.winsaveview)
+      local ret = states[win]
+      if not (ret and ret:valid()) then
+        if ret then ret:stop() end
+        ret = setmetatable({
+          win = win,
+          buf = buf,
+          _wo = {},
+          current = vim.deepcopy(view),
+          target = vim.deepcopy(view),
+        }, State)
+      end
+      ret.view = view
+      states[win] = ret
+      return ret
+    end
+    function M.check(win)
+      local state = State.get(win)
+      if not state then return end
+      local dist = math.abs(state.view.topline - state.current.topline)
+      if dist <= 1 then
+        state.current = vim.deepcopy(state.view)
+        return
+      end
+      state.target = vim.deepcopy(state.view)
+      state:stop()
+      state:wo({ virtualedit = "all", scrolloff = 0 })
+      local move_from, move_to = 0, 0
+      vim.api.nvim_win_call(win, function()
+        move_to = vim.fn.winline()
+        vim.fn.winrestview(state.current)
+        move_from = vim.fn.winline()
+        state:update()
+      end)
+      local down = state.target.topline > state.current.topline
+      local scrolls = math.abs(state.target.topline - state.current.topline)
+      local key = tostring(win)
+      M.anim_starts[key] = (M.anim_starts[key] or 0) + 1
+      local step, steps, scrolled = 0, 5, 0
+      local timer = vim.uv.new_timer()
+      state.timer = timer
+      timer:start(10, 10, vim.schedule_wrap(function()
+        if not state:valid() then
+          state:stop()
+          return
+        end
+        step = step + 1
+        vim.api.nvim_win_call(win, function()
+          if step >= steps then
+            state:stop()
+            vim.fn.winrestview(state.target)
+            state:update()
+            return
+          end
+          local target_val = math.floor(scrolls * step / steps)
+          local delta = target_val - scrolled
+          if delta > 0 then
+            scrolled = scrolled + delta
+            local move = math.floor(target_val * math.abs(move_to - move_from) / scrolls)
+            local move_target = move_from + ((move_to < move_from) and -1 or 1) * move
+            vim.cmd(("keepjumps normal! %d%s%dH"):format(delta, down and SCROLL_DOWN or SCROLL_UP, move_target))
+          end
+          M.anim_frames[key] = (M.anim_frames[key] or 0) + 1
+          state:update()
+        end)
+      end))
+    end
+    local grp = vim.api.nvim_create_augroup("snacks_scroll", { clear = true })
+    vim.api.nvim_create_autocmd("BufWinEnter", {
+      group = grp,
+      callback = vim.schedule_wrap(function(ev)
+        for _, w in ipairs(vim.fn.win_findbuf(ev.buf)) do State.get(w) end
+      end),
+    })
+    vim.api.nvim_create_autocmd({ "CursorMoved", "CursorMovedI" }, {
+      group = grp,
+      callback = vim.schedule_wrap(function(ev)
+        for _, w in ipairs(vim.fn.win_findbuf(ev.buf)) do
+          if states[w] then states[w]:update() end
+        end
+      end),
+    })
+    vim.api.nvim_create_autocmd("WinScrolled", {
+      group = grp,
+      callback = function()
+        for w, ch in pairs(vim.v.event) do
+          w = tonumber(w)
+          if w and ch.topline ~= 0 then M.check(w) end
+        end
+      end,
+    })
+    package.loaded["snacks.scroll"] = M
+  ]])
+
+  child:cmd("DiffBandit " .. left .. " " .. right)
+  child:settle()
+  child:cmd("DBViewport 11 41")
+  child:cmd("DBFocus right")
+  child:settle()
+
+  local function read_stats()
+    return child:lua([[
+      local s = require("diffbandit.state").sessions[vim.api.nvim_get_current_tabpage()]
+      local ss = package.loaded["snacks.scroll"]
+      local out = {
+        left_id = tostring(s.left_win),
+        right_id = tostring(s.right_win),
+        starts = vim.deepcopy(ss.anim_starts),
+        left_flag = vim.b[s.left_buf].snacks_scroll,
+        right_flag = vim.b[s.right_buf].snacks_scroll,
+        gutter_flag = vim.b[s.left_num_buf].snacks_scroll,
+      }
+      ss.anim_starts = {}
+      ss.anim_frames = {}
+      return out
+    ]])
+  end
+
+  local function wait_snacks()
+    child:lua([[
+      vim.wait(1000, function()
+        return not package.loaded["snacks.scroll"].is_animating()
+      end, 10)
+    ]])
+    child:settle()
+  end
+
+  read_stats() -- reset counters after initial DBViewport
+  child:keys("<C-d>")
+  wait_snacks()
+  local st = read_stats()
+  -- Right pane animated smoothly; follower left pane and gutters did not fight it.
+  MiniTest.expect.equality(st.starts[st.right_id], 1)
+  MiniTest.expect.equality(st.starts[st.left_id], nil)
+  MiniTest.expect.equality(st.left_flag, nil)
+  MiniTest.expect.equality(st.right_flag, nil)
+  MiniTest.expect.equality(st.gutter_flag, false)
+  local tops_down = source_tops()
+  MiniTest.expect.equality(tops_down[2] - tops_down[1], 30)
+  assert_gutters_follow(dir, "snacks-down")
+
+  -- Switch to left pane and scroll back up: left pane animates smoothly on the
+  -- very first scroll and right pane follows in lockstep.
+  child:keys("<C-w>h")
+  child:settle()
+  child:keys("<C-u>")
+  wait_snacks()
+  st = read_stats()
+  MiniTest.expect.equality(st.starts[st.left_id], 1)
+  MiniTest.expect.equality(st.starts[st.right_id], nil)
+  MiniTest.expect.equality(source_tops(), { 11, 41 })
+  assert_gutters_follow(dir, "snacks-up")
+
+  -- Programmatic hunk jump (]c) aligns both panes without triggering competing
+  -- animations, and a subsequent user scroll still animates smoothly.
+  child:keys("]c")
+  wait_snacks()
+  st = read_stats()
+  MiniTest.expect.equality(st.starts, {})
+  child:keys("<C-u>")
+  wait_snacks()
+  st = read_stats()
+  MiniTest.expect.equality(st.starts[st.left_id], 1)
+  MiniTest.expect.equality(st.starts[st.right_id], nil)
+  assert_gutters_follow(dir, "snacks-after-jump")
+end
+
 return T

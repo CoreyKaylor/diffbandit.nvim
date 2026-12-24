@@ -25,6 +25,7 @@ local diff_document = require("diffbandit.diff.document")
 local kitty = require("diffbandit.kitty")
 local winbar = require("diffbandit.util.winbar")
 local layout = require("diffbandit.util.layout")
+local smooth_scroll = require("diffbandit.util.smooth_scroll")
 local open_file = require("diffbandit.session.open_file")
 local events = require("diffbandit.events")
 local diff_fold = require("diffbandit.diff.fold")
@@ -1347,7 +1348,9 @@ function Session:follow_scroll_lock()
     end
     if follower and delta ~= 0 then
       self.syncing_scroll = true
-      scroll_pane(follower, delta)
+      smooth_scroll.sync_scroll(follower, function()
+        scroll_pane(follower, delta)
+      end)
       self.syncing_scroll = false
     end
   end
@@ -1382,8 +1385,10 @@ function Session:follow_horizontal_scroll_lock()
 end
 
 local function apply_viewport_toplines(self, left_topline, right_topline, opts)
-  set_win_view_topline(self.left_win, left_topline, opts)
-  set_win_view_topline(self.right_win, right_topline, opts)
+  smooth_scroll.sync_scroll_wins({ self.left_win, self.right_win }, function()
+    set_win_view_topline(self.left_win, left_topline, opts)
+    set_win_view_topline(self.right_win, right_topline, opts)
+  end)
   local left_row, right_row = self:gutter_toplines()
   set_win_view_topline(self.left_num_win, left_row, opts)
   set_win_view_topline(self.right_num_win, right_row, opts)
@@ -1706,6 +1711,8 @@ function Session:dispose()
   -- extmarks stay visible after q returns to that buffer (issue #5).
   self:clear_buffer_paint_namespaces(self.left_buf)
   self:clear_buffer_paint_namespaces(self.right_buf)
+  smooth_scroll.flush(self.left_buf)
+  smooth_scroll.flush(self.right_buf)
   document.cleanup_created_buffer(self.left and self.left.editable)
   document.cleanup_created_buffer(self.right and self.right.editable)
   restore_borrowed_bufhidden(self.left and self.left.editable, self.tabpage)
@@ -2435,12 +2442,14 @@ function Session:highlight_active_chunk(chunk, opts)
     -- Position source cursors on real hunk content where possible, while
     -- keeping the opposite side on the contextual origin for pure add/delete hunks.
     local left_cursor, right_cursor = self:chunk_cursor_rows(chunk)
-    if left_cursor then
-      vim.api.nvim_win_set_cursor(self.left_win, { left_cursor, 0 })
-    end
-    if right_cursor then
-      vim.api.nvim_win_set_cursor(self.right_win, { right_cursor, 0 })
-    end
+    smooth_scroll.sync_scroll_wins({ self.left_win, self.right_win }, function()
+      if left_cursor then
+        vim.api.nvim_win_set_cursor(self.left_win, { left_cursor, 0 })
+      end
+      if right_cursor then
+        vim.api.nvim_win_set_cursor(self.right_win, { right_cursor, 0 })
+      end
+    end)
     vim.api.nvim_win_set_cursor(self.connector_win, { chunk.display_start, 0 })
     self:note_pane_views()
   end
