@@ -259,3 +259,66 @@ do
   vim.o.number, vim.o.relativenumber, vim.o.spell = saved_number, saved_rnu, saved_spell
   vim.fn.delete(repo, "rf")
 end
+
+-- Issue #62: UI chrome windows disable 'spell', while source panes and the
+-- editable commit message box keep the user's global 'spell' setting.
+do
+  local diffbandit = require("diffbandit")
+  local saved_spell = vim.o.spell
+  vim.o.spell = true
+
+  local repo = make_git_repo()
+  write_repo_file(repo, "a.txt", { "alpha", "beta" })
+  commit_baseline(repo)
+  write_repo_file(repo, "a.txt", { "alpha", "BETA" })
+
+  local session = assert(diffbandit.git({ root = repo }))
+  assert(session:show_commit_panel(), "git session opens commit panel")
+  for name, win in pairs({
+    left_num_win = session.left_num_win,
+    right_num_win = session.right_num_win,
+    connector_win = session.connector_win,
+    left_overview_win = session.left_overview_win,
+    right_overview_win = session.right_overview_win,
+    left_header_win = session.left_header_win,
+    center_header_win = session.center_header_win,
+    right_header_win = session.right_header_win,
+    panel_nav_win = session.panel and session.panel.nav_win,
+  }) do
+    if win and vim.api.nvim_win_is_valid(win) then
+      assert_eq(vim.wo[win].spell, false, name .. " disables spellcheck")
+    end
+  end
+  assert_eq(vim.wo[session.left_win].spell, true, "source left pane preserves user's spell setting")
+  assert_eq(vim.wo[session.right_win].spell, true, "source right pane preserves user's spell setting")
+  if session.panel and session.panel.commit_win then
+    assert_eq(vim.wo[session.panel.commit_win].spell, true,
+      "editable commit message pane preserves user's spell setting")
+  end
+  session:close()
+
+  -- Review-mode commit panel is read-only metadata and disables spellcheck.
+  local review = assert((diffbandit.git_commit("HEAD", { root = repo })))
+  assert(review.panel and review.panel.commit_win, "commit review opens a review panel")
+  assert_eq(vim.wo[review.panel.nav_win].spell, false, "review panel file list disables spellcheck")
+  assert_eq(vim.wo[review.panel.commit_win].spell, false, "review panel details pane disables spellcheck")
+  review:close()
+
+  -- Folder diff panes are UI tree listings and disable spellcheck.
+  local dir_l = vim.fn.tempname()
+  local dir_r = vim.fn.tempname()
+  vim.fn.mkdir(dir_l, "p")
+  vim.fn.mkdir(dir_r, "p")
+  vim.fn.writefile({ "x" }, dir_l .. "/one.txt")
+  vim.fn.writefile({ "y" }, dir_r .. "/one.txt")
+  local folder = assert(diffbandit.folder_diff(dir_l, dir_r))
+  assert_eq(vim.wo[folder.left_win].spell, false, "folder left tree disables spellcheck")
+  assert_eq(vim.wo[folder.right_win].spell, false, "folder right tree disables spellcheck")
+  assert_eq(vim.wo[folder.gutter_win].spell, false, "folder gutter disables spellcheck")
+  folder:close()
+
+  vim.o.spell = saved_spell
+  vim.fn.delete(dir_l, "rf")
+  vim.fn.delete(dir_r, "rf")
+  vim.fn.delete(repo, "rf")
+end

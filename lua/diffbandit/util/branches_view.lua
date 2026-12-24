@@ -322,6 +322,7 @@ local function set_list_window_options(win)
   nvim.set_window_options(win, {
     number = false,
     relativenumber = false,
+    spell = false,
     cursorline = true,
     wrap = false,
     signcolumn = "no",
@@ -334,6 +335,7 @@ local function set_details_window_options(win)
   nvim.set_window_options(win, {
     number = false,
     relativenumber = false,
+    spell = false,
     cursorline = true,
     wrap = false,
     signcolumn = "no",

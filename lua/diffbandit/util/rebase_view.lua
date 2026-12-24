@@ -182,6 +182,7 @@ local function open_message_editor(title, initial_message, on_save, close_key)
   nvim.set_window_options(win, {
     wrap = true,
     linebreak = true,
+    spell = vim.go.spell,
     number = false,
     relativenumber = false,
     signcolumn = "no",
@@ -229,6 +230,7 @@ local function set_window_options(win)
   nvim.set_window_options(win, {
     number = false,
     relativenumber = false,
+    spell = false,
     cursorline = true,
     wrap = false,
     signcolumn = "no",

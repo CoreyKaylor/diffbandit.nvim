@@ -416,13 +416,15 @@ local function apply_window_options(session)
 
   if session.panel_enabled then
     local panel_config = config_mod.section(session.config, "git", "panel")
-    for _, win in ipairs({ session.panel.nav_win, session.panel.commit_win }) do
-      if win then
-        set_window_options(win, layout.win_opts.panel())
-        set_window_width(win, panel_config.width or 42)
-      end
+    local is_review = session.panel.mode == "review"
+      or (((session.file_queue or {}).opts or {}).read_only == true)
+    if session.panel.nav_win then
+      set_window_options(session.panel.nav_win, layout.win_opts.panel())
+      set_window_width(session.panel.nav_win, panel_config.width or 42)
     end
     if session.panel.commit_win then
+      set_window_options(session.panel.commit_win, layout.win_opts.panel_commit(is_review))
+      set_window_width(session.panel.commit_win, panel_config.width or 42)
       set_window_height(session.panel.commit_win, panel_config.commit_height or 10)
     end
   end

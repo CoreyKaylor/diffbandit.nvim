@@ -672,10 +672,13 @@ function Merge:apply_window_options()
     end
   end
   if self.panel then
-    for _, win in ipairs({ self.panel.nav_win, self.panel.commit_win }) do
-      if win and vim.api.nvim_win_is_valid(win) then
-        set_win_options(win, layout.win_opts.panel())
-      end
+    local is_review = self.panel.mode == "review"
+      or (((self.file_queue or {}).opts or {}).read_only == true)
+    if self.panel.nav_win and vim.api.nvim_win_is_valid(self.panel.nav_win) then
+      set_win_options(self.panel.nav_win, layout.win_opts.panel())
+    end
+    if self.panel.commit_win and vim.api.nvim_win_is_valid(self.panel.commit_win) then
+      set_win_options(self.panel.commit_win, layout.win_opts.panel_commit(is_review))
     end
   end
 end
@@ -1155,10 +1158,12 @@ function Merge:open_panel_windows()
   self.panel.nav_win = nav_win
   self.panel.commit_win = commit_win
   self.panel.visible = true
-  for _, win in ipairs({ nav_win, commit_win }) do
-    set_win_options(win, layout.win_opts.panel())
-    set_win_width(win, width)
-  end
+  local is_review = self.panel.mode == "review"
+    or (((self.file_queue or {}).opts or {}).read_only == true)
+  set_win_options(nav_win, layout.win_opts.panel())
+  set_win_width(nav_win, width)
+  set_win_options(commit_win, layout.win_opts.panel_commit(is_review))
+  set_win_width(commit_win, width)
   set_win_height(commit_win, height)
 end
 

@@ -155,6 +155,7 @@ function M.win_opts.gutter(winhl, hide_separator)
     number = false,
     relativenumber = false,
     list = false,
+    spell = false,
     cursorline = false,
     wrap = false,
     signcolumn = "no",
@@ -194,6 +195,7 @@ function M.win_opts.header(winhl)
     number = false,
     relativenumber = false,
     list = false,
+    spell = false,
     cursorline = false,
     wrap = false,
     signcolumn = "no",
@@ -206,12 +208,14 @@ function M.win_opts.header(winhl)
   }
 end
 
--- Commit-panel nav/commit windows.
-function M.win_opts.panel()
-  return {
+-- Commit-panel nav/commit windows. Review panels and file lists are UI chrome
+-- (spell off); editable commit message panes keep the user's global 'spell'.
+function M.win_opts.panel(overrides)
+  local opts = {
     number = false,
     relativenumber = false,
     list = false,
+    spell = false,
     cursorline = true,
     wrap = false,
     signcolumn = "no",
@@ -219,6 +223,17 @@ function M.win_opts.panel()
     winfixwidth = true,
     winhl = M.winhl.panel,
   }
+  if overrides then
+    opts = vim.tbl_extend("force", opts, overrides)
+  end
+  return opts
+end
+
+function M.win_opts.panel_commit(is_review)
+  if is_review then
+    return M.win_opts.panel()
+  end
+  return M.win_opts.panel({ spell = vim.go.spell })
 end
 
 return M

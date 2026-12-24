@@ -1346,11 +1346,11 @@ function M.open_windows(host, anchor)
   host.panel.nav_win = nav_win
   host.panel.commit_win = commit_win
   host.panel.visible = true
-  for _, win in ipairs({ nav_win, commit_win }) do
-    nvim.set_window_options(win, layout.win_opts.panel())
-    nvim.set_window_width(win, width)
-  end
+  nvim.set_window_options(nav_win, layout.win_opts.panel())
+  nvim.set_window_width(nav_win, width)
   if commit_win then
+    nvim.set_window_options(commit_win, layout.win_opts.panel_commit(is_review_panel(host)))
+    nvim.set_window_width(commit_win, width)
     nvim.set_window_height(commit_win, height)
   end
   return nav_win, commit_win

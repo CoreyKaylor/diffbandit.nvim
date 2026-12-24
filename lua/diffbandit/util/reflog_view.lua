@@ -27,6 +27,7 @@ local function set_window_options(win)
   nvim.set_window_options(win, {
     number = false,
     relativenumber = false,
+    spell = false,
     cursorline = true,
     wrap = false,
     signcolumn = "no",

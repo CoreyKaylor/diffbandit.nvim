@@ -559,6 +559,7 @@ local function open_details(browser, pane)
   nvim.set_window_options(pane.details_win, {
     number = false,
     relativenumber = false,
+    spell = false,
     cursorline = false,
     wrap = true,
     linebreak = true,
@@ -601,6 +602,7 @@ local function list_window_options(win)
   nvim.set_window_options(win, {
     number = false,
     relativenumber = false,
+    spell = false,
     cursorline = true,
     wrap = false,
     signcolumn = "no",
