@@ -41,6 +41,21 @@ local function option_names()
   return names
 end
 
+local function is_float(win)
+  local ok, cfg = pcall(vim.api.nvim_win_get_config, win)
+  return ok and cfg and cfg.relative ~= nil and cfg.relative ~= ""
+end
+
+local function strip_diffbandit_winhl(winhl)
+  local kept = {}
+  for entry in (winhl or ""):gmatch("[^,]+") do
+    if not entry:find("DiffBandit", 1, true) then
+      kept[#kept + 1] = entry
+    end
+  end
+  return table.concat(kept, ",")
+end
+
 --- True when the window carries options DiffBandit set but is not one of
 --- DiffBandit's own windows.
 function M.leaked(win)
@@ -53,9 +68,17 @@ end
 
 --- Put DiffBandit's window options on `win` back to the user's global values.
 --- Does nothing unless the window carries them and is not DiffBandit's own.
+--- Floating windows (e.g. plugin popups with style="minimal") only have leaked
+--- DiffBandit highlight entries stripped so options like 'number' are never
+--- overwritten with global editor defaults.
 function M.reset(win)
   if not M.leaked(win) then
     return false
+  end
+  if is_float(win) then
+    local winhl = vim.api.nvim_get_option_value("winhighlight", { win = win })
+    pcall(vim.api.nvim_set_option_value, "winhighlight", strip_diffbandit_winhl(winhl), { scope = "local", win = win })
+    return true
   end
   vim.api.nvim_win_call(win, function()
     for name in pairs(option_names()) do

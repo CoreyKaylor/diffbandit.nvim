@@ -216,3 +216,46 @@ do
   end
   vim.fn.delete(repo, "rf")
 end
+
+-- Issue #63: floating windows opened inside a DiffBandit tab (such as
+-- noice.nvim's style="minimal" cmdline popup) must not get global editor
+-- options like 'number' enabled by window_options.reset(), while leaked
+-- DiffBandit highlight entries are still stripped.
+do
+  local diffbandit = require("diffbandit")
+  local saved_number = vim.o.number
+  local saved_rnu = vim.o.relativenumber
+  local saved_spell = vim.o.spell
+  vim.o.number = true
+  vim.o.relativenumber = true
+  vim.o.spell = true
+
+  local repo = make_git_repo()
+  write_repo_file(repo, "a.txt", { "alpha", "beta" })
+  commit_baseline(repo)
+  write_repo_file(repo, "a.txt", { "alpha", "BETA" })
+
+  local session = assert(diffbandit.git({ root = repo }))
+  vim.api.nvim_set_current_win(session.right_win)
+
+  local float_buf = vim.api.nvim_create_buf(false, true)
+  local float_win = vim.api.nvim_open_win(float_buf, false, {
+    relative = "editor",
+    row = 1,
+    col = 1,
+    width = 30,
+    height = 3,
+    style = "minimal",
+  })
+  assert_eq(vim.wo[float_win].number, false, "minimal float opened in DiffBandit keeps number=false")
+  assert_eq(vim.wo[float_win].relativenumber, false, "minimal float opened in DiffBandit keeps relativenumber=false")
+  assert_eq(vim.wo[float_win].spell, false, "minimal float opened in DiffBandit keeps spell=false")
+  assert_eq(vim.wo[float_win].winhighlight:find("DiffBandit", 1, true), nil,
+    "minimal float opened in DiffBandit strips leaked DiffBandit winhighlight entries")
+  pcall(vim.api.nvim_win_close, float_win, true)
+  pcall(vim.api.nvim_buf_delete, float_buf, { force = true })
+
+  session:close()
+  vim.o.number, vim.o.relativenumber, vim.o.spell = saved_number, saved_rnu, saved_spell
+  vim.fn.delete(repo, "rf")
+end
