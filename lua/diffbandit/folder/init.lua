@@ -742,14 +742,11 @@ function Folder:redirect_gutter_focus()
   if current ~= self.gutter_win then
     return
   end
-  local target
-  if self.last_tree_win == self.left_win then
-    target = self.right_win
-  elseif self.last_tree_win == self.right_win then
-    target = self.left_win
-  else
-    target = self.left_win
-  end
+  local prev_win = vim.fn.win_getid(vim.fn.winnr("#"))
+  local fallback = self.last_tree_win == self.left_win and self.right_win or self.left_win
+  local target = layout.redirect_helper_target(current, prev_win, function(w)
+    return w == self.gutter_win
+  end, fallback)
   if target and vim.api.nvim_win_is_valid(target) then
     pcall(vim.api.nvim_set_current_win, target)
   end
@@ -1235,19 +1232,27 @@ function Folder:setup_keymaps()
         self:undo_take()
       end, "Folder", "Undo the last take")
     end
-    map(buf, "<C-w>l", function()
-      if self.right_win and vim.api.nvim_win_is_valid(self.right_win) then
-        vim.api.nvim_set_current_win(self.right_win)
-      end
-    end, "Navigation", "Go to the right side")
-    map(buf, "<C-w>h", function()
-      if self.left_win and vim.api.nvim_win_is_valid(self.left_win) then
-        vim.api.nvim_set_current_win(self.left_win)
-      end
-    end, "Navigation", "Go to the left side")
   end
   maps(self.left_buf)
   maps(self.right_buf)
+  map(self.left_buf, "<C-w>l", function()
+    if vim.api.nvim_get_current_win() ~= self.left_win then
+      vim.cmd("wincmd l")
+      return
+    end
+    if self.right_win and vim.api.nvim_win_is_valid(self.right_win) then
+      vim.api.nvim_set_current_win(self.right_win)
+    end
+  end, "Navigation", "Go to the right side")
+  map(self.right_buf, "<C-w>h", function()
+    if vim.api.nvim_get_current_win() ~= self.right_win then
+      vim.cmd("wincmd h")
+      return
+    end
+    if self.left_win and vim.api.nvim_win_is_valid(self.left_win) then
+      vim.api.nvim_set_current_win(self.left_win)
+    end
+  end, "Navigation", "Go to the left side")
 end
 
 function Folder:dispose()

@@ -513,6 +513,17 @@ function Session:setup_autocmds()
     end,
   })
 
+  local function is_helper_win(win)
+    return win == self.left_num_win
+      or win == self.left_overview_win
+      or win == self.connector_win
+      or win == self.right_num_win
+      or win == self.right_overview_win
+      or win == self.left_header_win
+      or win == self.center_header_win
+      or win == self.right_header_win
+  end
+
   vim.api.nvim_create_autocmd("WinEnter", {
     group = augroup,
     callback = function()
@@ -532,27 +543,19 @@ function Session:setup_autocmds()
         end
         self.last_source_win = self.right_win
         self.last_source_side = "right"
-      elseif win == self.left_num_win
-          or win == self.left_overview_win
-          or win == self.connector_win
-          or win == self.right_num_win
-          or win == self.right_overview_win
-          or win == self.left_header_win
-          or win == self.center_header_win
-          or win == self.right_header_win then
+      elseif is_helper_win(win) then
+        local prev_win = vim.fn.win_getid(vim.fn.winnr("#"))
         vim.schedule(function()
-          if not self.disposed then
-            local target
-            if self.last_source_side == "left" then
-              target = self.right_win
-            elseif self.last_source_side == "right" then
-              target = self.left_win
-            else
-              target = self.right_win
-            end
-            if target and vim.api.nvim_win_is_valid(target) then
-              pcall(vim.api.nvim_set_current_win, target)
-            end
+          if self.disposed or vim.api.nvim_get_current_win() ~= win then
+            return
+          end
+          local fallback = self.last_source_side == "left" and self.right_win or self.left_win
+          if not (fallback and vim.api.nvim_win_is_valid(fallback)) then
+            fallback = self.right_win
+          end
+          local target = layout.redirect_helper_target(win, prev_win, is_helper_win, fallback)
+          if target and vim.api.nvim_win_is_valid(target) then
+            pcall(vim.api.nvim_set_current_win, target)
           end
         end)
       end
@@ -982,11 +985,19 @@ function Session:setup_keymaps()
     self:map_panel_toggle()
   end
   map(self.left_buf, "<C-w>l", function()
+    if vim.api.nvim_get_current_win() ~= self.left_win then
+      vim.cmd("wincmd l")
+      return
+    end
     if self.right_win and vim.api.nvim_win_is_valid(self.right_win) then
       vim.api.nvim_set_current_win(self.right_win)
     end
   end, "Navigation", "Go to the right pane")
   map(self.right_buf, "<C-w>h", function()
+    if vim.api.nvim_get_current_win() ~= self.right_win then
+      vim.cmd("wincmd h")
+      return
+    end
     if self.left_win and vim.api.nvim_win_is_valid(self.left_win) then
       vim.api.nvim_set_current_win(self.left_win)
     end

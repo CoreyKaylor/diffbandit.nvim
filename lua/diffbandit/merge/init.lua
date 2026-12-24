@@ -837,6 +837,17 @@ function Merge:setup_autocmds()
       end,
     })
   end
+  local function is_merge_helper_win(win)
+    return win == self.local_num_win
+      or win == self.local_result_connector_win
+      or win == self.result_left_num_win
+      or win == self.result_right_num_win
+      or win == self.result_remote_connector_win
+      or win == self.remote_num_win
+      or win == self.local_header_win
+      or win == self.result_header_win
+      or win == self.remote_header_win
+  end
   vim.api.nvim_create_autocmd("WinEnter", {
     group = self.augroup,
     callback = function()
@@ -851,22 +862,19 @@ function Merge:setup_autocmds()
         self.last_content_win = win
         return
       end
-      if win == self.local_num_win
-          or win == self.local_result_connector_win
-          or win == self.result_left_num_win
-          or win == self.result_right_num_win
-          or win == self.result_remote_connector_win
-          or win == self.remote_num_win
-          or win == self.local_header_win
-          or win == self.result_header_win
-          or win == self.remote_header_win then
+      if is_merge_helper_win(win) then
+        local prev_win = vim.fn.win_getid(vim.fn.winnr("#"))
         vim.schedule(function()
-          if self.disposed then
+          if self.disposed or vim.api.nvim_get_current_win() ~= win then
             return
           end
-          local target = semantic_target_for_gutter(win, self.last_content_win)
+          local fallback = semantic_target_for_gutter(win, self.last_content_win)
+          if not (fallback and vim.api.nvim_win_is_valid(fallback)) then
+            fallback = self.result_win
+          end
+          local target = layout.redirect_helper_target(win, prev_win, is_merge_helper_win, fallback)
           if not (target and vim.api.nvim_win_is_valid(target)) then
-            target = self.result_win
+            target = fallback
           end
           if target and vim.api.nvim_win_is_valid(target) then
             pcall(vim.api.nvim_set_current_win, target)

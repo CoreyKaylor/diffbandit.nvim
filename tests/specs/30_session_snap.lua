@@ -783,3 +783,73 @@ do
   assert_eq(buffer_keymap_callback(session.right_buf, "n", "[c"), nil, "hunk_keys.prev = false disables [c")
   session:close()
 end
+
+-- Issue #61: directional <C-w>hjkl navigation crosses overview/header/gutter
+-- helpers cleanly instead of bouncing focus back to the opposite diff pane.
+do
+  local diffbandit = require("diffbandit")
+  local repo = make_git_repo()
+  write_repo_file(repo, "a.txt", { "one", "two", "three", "four" })
+  commit_baseline(repo)
+  write_repo_file(repo, "a.txt", { "one", "TWO", "three", "four" })
+
+  local session = assert(diffbandit.git({ root = repo }))
+  assert(session:show_commit_panel(), "git session opens commit panel")
+  assert(session.panel and session.panel.nav_win, "git session opens with panel")
+  assert(session.left_overview_win, "session has left overview sidecar between panel and left pane")
+
+  local function move_dir(dir)
+    vim.cmd("wincmd " .. dir)
+    vim.wait(100, function()
+      local w = vim.api.nvim_get_current_win()
+      return w == session.left_win
+        or w == session.right_win
+        or w == session.panel.nav_win
+        or w == session.panel.commit_win
+    end, 5)
+    return vim.api.nvim_get_current_win()
+  end
+
+  -- From left diff pane, <C-w>h crosses left_overview_win into the panel.
+  vim.api.nvim_set_current_win(session.left_win)
+  vim.api.nvim_win_set_cursor(session.left_win, { 1, 0 })
+  assert_eq(move_dir("h"), session.panel.nav_win,
+    "wincmd h from left_win crosses left_overview_win into panel.nav_win")
+
+  -- From row 1 of panel.nav_win, <C-w>l crosses left_header_win / left_overview_win into left_win.
+  vim.api.nvim_win_set_cursor(session.panel.nav_win, { 1, 0 })
+  assert_eq(move_dir("l"), session.left_win,
+    "wincmd l from panel.nav_win enters left_win instead of right_win")
+
+  -- From left_win, <C-w>l crosses gutters into right_win; <C-w>h crosses back.
+  assert_eq(move_dir("l"), session.right_win, "wincmd l from left_win crosses gutters into right_win")
+  assert_eq(move_dir("h"), session.left_win, "wincmd h from right_win crosses gutters into left_win")
+
+  -- At the top/right edges, <C-w>k and <C-w>l stay in the current pane rather
+  -- than bouncing sideways to the other diff pane.
+  assert_eq(move_dir("k"), session.left_win, "wincmd k from left_win over header stays in left_win")
+  vim.api.nvim_set_current_win(session.right_win)
+  assert_eq(move_dir("l"), session.right_win, "wincmd l at right edge over right_overview_win stays in right_win")
+  assert_eq(move_dir("k"), session.right_win, "wincmd k from right_win over header stays in right_win")
+
+  -- With a foreign split on the right, <C-w>l crosses right_overview_win into it.
+  vim.cmd("botright vnew")
+  local foreign = vim.api.nvim_get_current_win()
+  vim.api.nvim_set_current_win(session.right_win)
+  vim.cmd("wincmd l")
+  vim.wait(100, function()
+    return vim.api.nvim_get_current_win() == foreign
+  end, 5)
+  assert_eq(vim.api.nvim_get_current_win(), foreign,
+    "wincmd l from right_win crosses right_overview_win into a foreign right split")
+  vim.cmd("wincmd h")
+  vim.wait(100, function()
+    return vim.api.nvim_get_current_win() == session.right_win
+  end, 5)
+  assert_eq(vim.api.nvim_get_current_win(), session.right_win,
+    "wincmd h from foreign right split crosses right_overview_win back into right_win")
+  pcall(vim.api.nvim_win_close, foreign, true)
+
+  session:close()
+  vim.fn.delete(repo, "rf")
+end

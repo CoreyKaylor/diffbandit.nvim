@@ -236,4 +236,126 @@ function M.win_opts.panel_commit(is_review)
   return M.win_opts.panel({ spell = vim.go.spell })
 end
 
+local function split_win_rect(win)
+  if not (win and vim.api.nvim_win_is_valid(win)) then
+    return nil
+  end
+  local ok_cfg, cfg = pcall(vim.api.nvim_win_get_config, win)
+  if not ok_cfg or not cfg or (cfg.relative ~= nil and cfg.relative ~= "") then
+    return nil
+  end
+  local pos = vim.api.nvim_win_get_position(win)
+  local width = vim.api.nvim_win_get_width(win)
+  local height = vim.api.nvim_win_get_height(win)
+  return {
+    win = win,
+    top = pos[1],
+    left = pos[2],
+    bottom = pos[1] + height,
+    right = pos[2] + width,
+  }
+end
+
+local function span_overlap(a1, a2, b1, b2)
+  return math.min(a2, b2) - math.max(a1, b1)
+end
+
+local function point_to_span(point, lo, hi_exclusive)
+  local hi = math.max(lo, hi_exclusive - 1)
+  if point < lo then
+    return lo - point
+  end
+  if point > hi then
+    return point - hi
+  end
+  return 0
+end
+
+local function cursor_screen_anchor(rect)
+  local ok_cur, cur = pcall(vim.api.nvim_win_get_cursor, rect.win)
+  if ok_cur and cur then
+    local ok_sp, sp = pcall(vim.fn.screenpos, rect.win, cur[1], cur[2] + 1)
+    if ok_sp and type(sp) == "table" and (sp.row or 0) > 0 and (sp.col or 0) > 0 then
+      return sp.row - 1, sp.col - 1
+    end
+  end
+  return math.floor((rect.top + rect.bottom - 1) / 2), math.floor((rect.left + rect.right - 1) / 2)
+end
+
+local function motion_direction(prev, cur)
+  local v_ov = span_overlap(prev.top, prev.bottom, cur.top, cur.bottom)
+  local h_ov = span_overlap(prev.left, prev.right, cur.left, cur.right)
+  if cur.right <= prev.left and v_ov > 0 then
+    return "left", prev.left - cur.right
+  end
+  if cur.left >= prev.right and v_ov > 0 then
+    return "right", cur.left - prev.right
+  end
+  if cur.bottom <= prev.top and h_ov > 0 then
+    return "up", prev.top - cur.bottom
+  end
+  if cur.top >= prev.bottom and h_ov > 0 then
+    return "down", cur.top - prev.bottom
+  end
+  return nil, nil
+end
+
+--- Choose where focus should land when WinEnter hits an unfocusable helper
+--- window (gutter, overview sidecar, connector, status header).
+--- Follows the geometric direction from `prev_win` into `helper_win` so
+--- `<C-w>h/j/k/l` crosses helper strips into panels, diff panes, or foreign
+--- splits, and stays in `prev_win` at tab edges instead of bouncing sideways.
+function M.redirect_helper_target(helper_win, prev_win, is_helper, fallback)
+  local cur = split_win_rect(helper_win)
+  if not cur then
+    return fallback
+  end
+  local tab = vim.api.nvim_win_get_tabpage(helper_win)
+  local prev_valid = prev_win
+    and prev_win ~= helper_win
+    and vim.api.nvim_win_is_valid(prev_win)
+    and vim.api.nvim_win_get_tabpage(prev_win) == tab
+    and not is_helper(prev_win)
+  local prev = prev_valid and split_win_rect(prev_win) or nil
+  if not prev then
+    return fallback
+  end
+
+  local dir = motion_direction(prev, cur)
+  if not dir then
+    return prev_win
+  end
+
+  local anchor_row, anchor_col = cursor_screen_anchor(prev)
+  local best_win, best_primary, best_secondary
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
+    if win ~= helper_win and win ~= prev_win and not is_helper(win) then
+      local r = split_win_rect(win)
+      if r then
+        local primary, secondary
+        if dir == "left" and r.right <= prev.left and span_overlap(r.top, r.bottom, prev.top, prev.bottom) > 0 then
+          primary = prev.left - r.right
+          secondary = point_to_span(anchor_row, r.top, r.bottom)
+        elseif dir == "right" and r.left >= prev.right and span_overlap(r.top, r.bottom, prev.top, prev.bottom) > 0 then
+          primary = r.left - prev.right
+          secondary = point_to_span(anchor_row, r.top, r.bottom)
+        elseif dir == "up" and r.bottom <= prev.top and span_overlap(r.left, r.right, prev.left, prev.right) > 0 then
+          primary = prev.top - r.bottom
+          secondary = point_to_span(anchor_col, r.left, r.right)
+        elseif dir == "down" and r.top >= prev.bottom and span_overlap(r.left, r.right, prev.left, prev.right) > 0 then
+          primary = r.top - prev.bottom
+          secondary = point_to_span(anchor_col, r.left, r.right)
+        end
+        if primary ~= nil and (best_win == nil
+            or primary < best_primary
+            or (primary == best_primary and secondary < best_secondary)) then
+          best_win, best_primary, best_secondary = win, primary, secondary
+        end
+      end
+    end
+  end
+
+  return best_win or prev_win
+end
+
 return M
