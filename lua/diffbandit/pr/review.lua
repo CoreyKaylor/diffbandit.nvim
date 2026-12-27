@@ -400,6 +400,9 @@ function PrReview:build_queue(preferred_path)
     end
     if hex.is_binary(raw_bytes) then
       local dump = hex.dump(raw_bytes, review.hex_opts)
+      local image_format = require("diffbandit.image.format")
+      local cfg = require("diffbandit.state").get_config()
+      local img_meta = image_format.enabled(cfg) and image_format.parse_header(raw_bytes, path, #raw_bytes) or nil
       return {
         path = path,
         label = label .. " · " .. path,
@@ -412,12 +415,25 @@ function PrReview:build_queue(preferred_path)
         display_number_width = dump.display_number_width,
         git_binary_hex = true,
         git_readonly_reason = "binary hex view is read-only",
+        image_meta = img_meta,
+        image_bytes = img_meta and raw_bytes or nil,
       }
     end
-    return source_mod.from_text(raw_bytes, path, label .. " · " .. path, {
+    local src = source_mod.from_text(raw_bytes, path, label .. " · " .. path, {
       ref_label = label,
       git_relpath = path,
     })
+    local image_format = require("diffbandit.image.format")
+    local cfg = require("diffbandit.state").get_config()
+    if image_format.enabled(cfg) and image_format.svg_mode(cfg) ~= "off"
+        and (image_format.is_svg_path(path) or image_format.detect_bytes(raw_bytes) == "svg") then
+      local img_meta = image_format.parse_header(raw_bytes, path, #raw_bytes)
+      if img_meta and img_meta.is_svg then
+        src.image_meta = img_meta
+        src.image_bytes = raw_bytes
+      end
+    end
+    return src
   end
 
   local queue = {

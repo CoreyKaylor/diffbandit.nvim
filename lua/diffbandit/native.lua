@@ -17,12 +17,14 @@
 
 local M = {}
 
-local ABI_VERSION = 2
+local MIN_ABI_VERSION = 2
+local ABI_VERSION = 3
 
 local cdef_installed = false
 local cached_loaded = false
 local cached_api = nil
 local cached_path = nil
+local cached_abi = nil
 
 local function lib_filename()
   if vim.fn.has("mac") == 1 then
@@ -382,6 +384,141 @@ uint32_t db_pressure_core_width(
     uint32_t max_width,
     uint32_t viewport_rows
 );
+
+/* --- ABI v3: Visual Image Diffing (Kitty Graphics) --- */
+typedef struct DbImage DbImage;
+typedef struct DbImageDiffResult DbImageDiffResult;
+
+typedef struct {
+    uint32_t width;
+    uint32_t height;
+    uint32_t orig_width;
+    uint32_t orig_height;
+    uint32_t format;
+    uint8_t  has_alpha;
+    uint8_t  _pad[3];
+} DbImageInfo;
+
+typedef struct {
+    uint8_t r;
+    uint8_t g;
+    uint8_t b;
+    uint8_t a;
+} DbRgba;
+
+typedef struct {
+    uint32_t x;
+    uint32_t y;
+    uint32_t w;
+    uint32_t h;
+    uint32_t changed_pixels;
+    float    max_delta;
+} DbImageRect;
+
+typedef struct {
+    uint64_t changed_pixels;
+    uint64_t total_pixels;
+    double   changed_ratio;
+    double   mae;
+    double   psnr;
+    uint32_t canvas_w;
+    uint32_t canvas_h;
+    uint8_t  size_mismatch;
+    uint8_t  identical;
+    uint8_t  _pad[2];
+    const DbImageRect *regions;
+    size_t   regions_len;
+} DbImageDiffSummary;
+
+typedef struct {
+    float    threshold;
+    uint8_t  ignore_antialiasing;
+    uint8_t  anchor;
+    uint16_t cluster_radius_px;
+    uint32_t max_regions;
+} DbImageDiffSpec;
+
+typedef struct {
+    uint32_t cols;
+    uint32_t rows;
+    uint32_t cell_w;
+    uint32_t cell_h;
+    uint32_t mode;
+    float    split_pos;
+    uint8_t  swipe_vertical;
+    uint8_t  flicker_side;
+    uint8_t  diff_style;
+    uint8_t  backdrop;
+    float    onion_alpha;
+    float    subtract_gain;
+    uint8_t  anchor;
+    uint8_t  show_boxes;
+    uint8_t  show_loupe;
+    uint8_t  display_p3;
+    float    zoom;
+    float    pan_x;
+    float    pan_y;
+    uint32_t active_region;
+    uint32_t loupe_x;
+    uint32_t loupe_y;
+    DbRgb    theme_bg;
+    DbRgb    divider_color;
+    DbRgb    add_color;
+    DbRgb    delete_color;
+    DbRgb    change_color;
+    DbRgb    active_box_color;
+    DbRgb    inactive_box_color;
+    DbRgb    loupe_color;
+} DbImageComposeSpec;
+
+DbImage *db_image_decode_bytes(
+    const uint8_t *ptr,
+    size_t len,
+    uint32_t format_hint,
+    uint32_t max_dim
+);
+DbImage *db_image_decode_file(
+    const uint8_t *path_ptr,
+    size_t path_len,
+    uint32_t max_dim
+);
+DbImage *db_image_from_rgba(
+    const uint8_t *rgba_ptr,
+    size_t rgba_len,
+    uint32_t width,
+    uint32_t height,
+    uint32_t orig_width,
+    uint32_t orig_height,
+    uint32_t format_code,
+    bool has_alpha
+);
+DbImageInfo db_image_info(const DbImage *img);
+DbRgba      db_image_pixel_at(const DbImage *img, uint32_t x, uint32_t y);
+void        db_image_free(DbImage *img);
+
+DbImageDiffResult *db_image_analyze_diff(
+    const DbImage *left,
+    const DbImage *right,
+    const DbImageDiffSpec *spec
+);
+DbImageDiffSummary db_image_diff_summary(const DbImageDiffResult *diff);
+void               db_image_diff_free(DbImageDiffResult *diff);
+
+DbBytesResult *db_image_compose_rgba(
+    const DbImage *left,
+    const DbImage *right,
+    const DbImageDiffResult *diff,
+    const DbImageComposeSpec *spec
+);
+DbBytesResult *db_image_compose_kitty(
+    const DbImage *left,
+    const DbImage *right,
+    const DbImageDiffResult *diff,
+    const DbImageComposeSpec *spec,
+    uint32_t image_id,
+    bool compress,
+    bool tmux_wrap
+);
 ]])
   cdef_installed = true
 end
@@ -466,8 +603,8 @@ local function unpack_diff_result(lib, res)
   return hunks, nil
 end
 
-local function build_api(ffi, lib)
-  local api = { abi_version = ABI_VERSION }
+local function build_api(ffi, lib, abi)
+  local api = { abi_version = abi or ABI_VERSION }
 
   local function pack_slices(lines)
     local n = #(lines or {})
@@ -904,6 +1041,216 @@ local function build_api(ffi, lib)
     ))
   end
 
+  if (abi or 0) >= 3 then
+    local IMG_FORMAT_CODES = {
+      unknown = 0, png = 1, jpeg = 2, jpg = 2, webp = 3, gif = 4,
+      bmp = 5, ico = 6, tiff = 7, tif = 7, qoi = 8, tga = 9,
+      avif = 10, svg = 11, raw_rgba = 12,
+    }
+    local IMG_FORMAT_NAMES = {
+      [0] = "unknown", [1] = "png", [2] = "jpeg", [3] = "webp", [4] = "gif",
+      [5] = "bmp", [6] = "ico", [7] = "tiff", [8] = "qoi", [9] = "tga",
+      [10] = "avif", [11] = "svg", [12] = "raw_rgba",
+    }
+    local MODE_CODES = { ["side-by-side"] = 0, side = 0, swipe = 1, onion = 2, diff = 3, subtract = 4 }
+    local BACKDROP_CODES = { ["checker-dark"] = 0, ["checker-light"] = 1, black = 2, white = 3, theme = 4 }
+    local ANCHOR_CODES = { ["top-left"] = 0, center = 1, scale = 2 }
+
+    local function wrap_image(ptr)
+      if ptr == nil then
+        return nil
+      end
+      local gc_ptr = ffi.gc(ptr, lib.db_image_free)
+      local info = lib.db_image_info(gc_ptr)
+      local handle = {
+        _native_ptr = gc_ptr,
+        width = tonumber(info.width),
+        height = tonumber(info.height),
+        orig_width = tonumber(info.orig_width),
+        orig_height = tonumber(info.orig_height),
+        format = IMG_FORMAT_NAMES[tonumber(info.format)] or "unknown",
+        has_alpha = info.has_alpha ~= 0,
+        byte_size = tonumber(info.width) * tonumber(info.height) * 4,
+      }
+      function handle:pixel_at(x, y)
+        if not self._native_ptr then
+          return 0, 0, 0, 0
+        end
+        local px = lib.db_image_pixel_at(self._native_ptr, x or 0, y or 0)
+        return tonumber(px.r), tonumber(px.g), tonumber(px.b), tonumber(px.a)
+      end
+      function handle:free()
+        if self._native_ptr then
+          local p = self._native_ptr
+          self._native_ptr = nil
+          ffi.gc(p, nil)
+          lib.db_image_free(p)
+        end
+      end
+      return handle
+    end
+
+    function api.image_decode_bytes(bytes, format_hint, max_dim)
+      if type(bytes) ~= "string" or #bytes == 0 then
+        return nil
+      end
+      local code = type(format_hint) == "number" and format_hint
+        or IMG_FORMAT_CODES[(tostring(format_hint or "")):lower()] or 0
+      return wrap_image(lib.db_image_decode_bytes(bytes, #bytes, code, max_dim or 0))
+    end
+
+    function api.image_decode_file(path, max_dim)
+      if type(path) ~= "string" or #path == 0 then
+        return nil
+      end
+      return wrap_image(lib.db_image_decode_file(path, #path, max_dim or 0))
+    end
+
+    function api.image_from_rgba(rgba_ptr, rgba_len, width, height, opts)
+      opts = opts or {}
+      if not rgba_ptr or (rgba_len or 0) <= 0 then
+        return nil
+      end
+      local code = type(opts.format) == "number" and opts.format
+        or IMG_FORMAT_CODES[(tostring(opts.format or "")):lower()] or 12
+      return wrap_image(lib.db_image_from_rgba(
+        rgba_ptr,
+        rgba_len,
+        width or 0,
+        height or 0,
+        opts.orig_width or width or 0,
+        opts.orig_height or height or 0,
+        code,
+        opts.has_alpha ~= false
+      ))
+    end
+
+    function api.image_analyze_diff(left, right, spec)
+      spec = spec or {}
+      local ds = ffi.new("DbImageDiffSpec")
+      ds.threshold = tonumber(spec.threshold) or 0.05
+      ds.ignore_antialiasing = spec.ignore_antialiasing ~= false and 1 or 0
+      ds.anchor = ANCHOR_CODES[spec.anchor or "top-left"] or 0
+      ds.cluster_radius_px = tonumber(spec.cluster_radius_px) or 12
+      ds.max_regions = tonumber(spec.max_regions) or 64
+      local lp = left and left._native_ptr or nil
+      local rp = right and right._native_ptr or nil
+      local ptr = lib.db_image_analyze_diff(lp, rp, ds)
+      if ptr == nil then
+        return nil
+      end
+      local gc_ptr = ffi.gc(ptr, lib.db_image_diff_free)
+      local sum = lib.db_image_diff_summary(gc_ptr)
+      local regions = {}
+      for i = 0, tonumber(sum.regions_len) - 1 do
+        local r = sum.regions[i]
+        regions[i + 1] = {
+          x = tonumber(r.x),
+          y = tonumber(r.y),
+          w = tonumber(r.w),
+          h = tonumber(r.h),
+          changed_pixels = tonumber(r.changed_pixels),
+          max_delta = tonumber(r.max_delta),
+        }
+      end
+      local res = {
+        _native_ptr = gc_ptr,
+        changed_pixels = tonumber(sum.changed_pixels),
+        total_pixels = tonumber(sum.total_pixels),
+        changed_ratio = tonumber(sum.changed_ratio),
+        mae = tonumber(sum.mae),
+        psnr = tonumber(sum.psnr),
+        canvas_w = tonumber(sum.canvas_w),
+        canvas_h = tonumber(sum.canvas_h),
+        size_mismatch = sum.size_mismatch ~= 0,
+        identical = sum.identical ~= 0,
+        regions = regions,
+      }
+      function res:free()
+        if self._native_ptr then
+          local p = self._native_ptr
+          self._native_ptr = nil
+          ffi.gc(p, nil)
+          lib.db_image_diff_free(p)
+        end
+      end
+      return res
+    end
+
+    local function fill_compose_spec(spec)
+      local cs = ffi.new("DbImageComposeSpec")
+      cs.cols = spec.cols or 1
+      cs.rows = spec.rows or 1
+      cs.cell_w = spec.cell_w or 10
+      cs.cell_h = spec.cell_h or 20
+      cs.mode = MODE_CODES[spec.mode or "side-by-side"] or 0
+      cs.split_pos = tonumber(spec.split_pos) or 0.5
+      cs.swipe_vertical = spec.swipe_vertical and 1 or 0
+      cs.flicker_side = tonumber(spec.flicker_side) or 0
+      cs.diff_style = (spec.diff_style == "heatmap") and 1 or 0
+      cs.backdrop = BACKDROP_CODES[spec.backdrop or "checker-dark"] or 0
+      cs.onion_alpha = tonumber(spec.onion_alpha) or 0.5
+      cs.subtract_gain = tonumber(spec.subtract_gain) or 4.0
+      cs.anchor = ANCHOR_CODES[spec.anchor or "top-left"] or 0
+      cs.show_boxes = spec.show_boxes and 1 or 0
+      cs.show_loupe = spec.show_loupe and 1 or 0
+      cs.display_p3 = spec.display_p3 and 1 or 0
+      cs.zoom = tonumber(spec.zoom) or 0.0
+      cs.pan_x = tonumber(spec.pan_x) or 0.5
+      cs.pan_y = tonumber(spec.pan_y) or 0.5
+      cs.active_region = spec.active_region and (spec.active_region - 1) or 0xFFFFFFFF
+      cs.loupe_x = tonumber(spec.loupe_x) or 0
+      cs.loupe_y = tonumber(spec.loupe_y) or 0
+      local pal = spec.palette or {}
+      set_rgb(cs.theme_bg, pal.theme_bg)
+      set_rgb(cs.divider_color, pal.divider_color)
+      set_rgb(cs.add_color, pal.add_color)
+      set_rgb(cs.delete_color, pal.delete_color)
+      set_rgb(cs.change_color, pal.change_color)
+      set_rgb(cs.active_box_color, pal.active_box_color)
+      set_rgb(cs.inactive_box_color, pal.inactive_box_color)
+      set_rgb(cs.loupe_color, pal.loupe_color)
+      return cs
+    end
+
+    function api.image_compose_rgba(left, right, diff, spec)
+      local cs = fill_compose_spec(spec or {})
+      local res = lib.db_image_compose_rgba(
+        left and left._native_ptr or nil,
+        right and right._native_ptr or nil,
+        diff and diff._native_ptr or nil,
+        cs
+      )
+      if res == nil then
+        return "", 0, 0
+      end
+      local bytes = ffi.string(res.ptr, res.len)
+      local w, h = tonumber(res.width_px), tonumber(res.height_px)
+      lib.db_bytes_result_free(res)
+      return bytes, w, h
+    end
+
+    function api.image_compose_kitty(left, right, diff, spec, image_id, compress, tmux_wrap)
+      local cs = fill_compose_spec(spec or {})
+      local res = lib.db_image_compose_kitty(
+        left and left._native_ptr or nil,
+        right and right._native_ptr or nil,
+        diff and diff._native_ptr or nil,
+        cs,
+        image_id or 1,
+        compress ~= false,
+        tmux_wrap == true
+      )
+      if res == nil then
+        return "", 0, 0
+      end
+      local wire = ffi.string(res.ptr, res.len)
+      local w, h = tonumber(res.width_px), tonumber(res.height_px)
+      lib.db_bytes_result_free(res)
+      return wire, w, h
+    end
+  end
+
   return api
 end
 
@@ -951,8 +1298,8 @@ local function try_load()
         local ok_abi, abi = pcall(function()
           return tonumber(lib.db_abi_version())
         end)
-        if ok_abi and abi == ABI_VERSION then
-          return build_api(ffi, lib), path
+        if ok_abi and abi >= MIN_ABI_VERSION and abi <= ABI_VERSION then
+          return build_api(ffi, lib, abi), path, abi
         end
       end
     end
@@ -963,17 +1310,17 @@ local function try_load()
     local ok_abi, abi = pcall(function()
       return tonumber(lib.db_abi_version())
     end)
-    if ok_abi and abi == ABI_VERSION then
-      return build_api(ffi, lib), "diffbandit_ffi"
+    if ok_abi and abi >= MIN_ABI_VERSION and abi <= ABI_VERSION then
+      return build_api(ffi, lib, abi), "diffbandit_ffi", abi
     end
   end
-  return nil, nil
+  return nil, nil, nil
 end
 
 --- Return the loaded native FFI API table, or nil when unavailable/disabled.
 function M.get()
   if not cached_loaded then
-    cached_api, cached_path = try_load()
+    cached_api, cached_path, cached_abi = try_load()
     cached_loaded = true
   end
   return cached_api
@@ -997,6 +1344,7 @@ function M.reset()
   cached_loaded = false
   cached_api = nil
   cached_path = nil
+  cached_abi = nil
 end
 
 --- Download (or build with `{ from_source = true }`) and install `libdiffbandit_ffi`.
@@ -1019,7 +1367,8 @@ function M.status()
     available = available,
     disabled = disabled(),
     path = cached_path,
-    abi_version = ABI_VERSION,
+    abi_version = cached_abi or ABI_VERSION,
+    image_native = (cached_abi or 0) >= 3,
     default_version = installer.DEFAULT_VERSION,
     target = target_info and target_info.target or nil,
     target_err = target_err,

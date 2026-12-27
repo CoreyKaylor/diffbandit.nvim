@@ -954,6 +954,24 @@ Common configuration:
         show_ascii = true,
         show_offsets = true,
       },
+      image = {
+        enabled = true,
+        default_mode = "side-by-side", -- or "swipe" | "onion" | "diff" | "subtract"
+        svg = "auto",                  -- "auto" (visual default) | "toggle" | "off"
+        backdrop = "auto",             -- "auto" | "checker-dark" | "checker-light" | "black" | "white" | "theme"
+        diff_threshold = 0.05,
+        ignore_antialiasing = true,
+        diff_style = "mask",           -- or "heatmap"
+        show_boxes = true,
+        blink_interval_ms = 500,
+        anchor = "top-left",           -- or "center" | "scale"
+        max_file_bytes = 25 * 1024 * 1024,
+        max_decode_dim = 4096,
+        max_image_px = 8000000,
+        cache_mb = 64,
+        decoder = "auto",
+        hud = true,
+      },
     },
     actions = {
       keys = {
@@ -1014,6 +1032,8 @@ LUA API                                              *diffbandit-lua-api*
   diffbandit.undo()
   diffbandit.toggle_fold()
   diffbandit.set_fold(true, { context = 3 })
+  diffbandit.toggle_image_diff()
+  diffbandit.set_image_mode("swipe")
 
   diffbandit.get_session()                  -- current-tab snapshot, or nil
   diffbandit.get_session(tabpage)           -- that tab
@@ -1201,6 +1221,37 @@ Merge and diff editor for `jj resolve`, `jj split`, `jj squash -i`:
 <
 Conflicts with more than two sides, or that involve a deletion, are left to
 `jj resolve`. When @ is a merge commit the review lists only its conflicts.
+
+==============================================================================
+VISUAL IMAGE DIFF (KITTY GRAPHICS)                      *diffbandit-image-diff*
+
+When Kitty graphics are enabled (Ghostty, Kitty, Rex, or behind tmux with
+passthrough), DiffBandit automatically renders image files visually across
+file diffs, folder diffs, Git/jj/hg reviews, the Commit Panel, Commit Log,
+GitHub PR reviews, and binary image merge conflicts.
+
+Comparison modes (1..5, or cycle with m / M):
+  1  Side-by-Side         Before & After framed side by side with synced zoom.
+  2  Swipe Curtain        Before/After wipe slider (h/l move, v flip, c 50%).
+  3  Onion Skin & Blink   Alpha blend (h/l) + instant A/B flicker (b) and
+                          auto-blink comparator (B).
+  4  Perceptual Diff      YIQ perceptual diff with anti-aliasing toggle (A),
+                          threshold ({ / }), Mask/Heatmap (d), and navigable
+                          connected-component Image Hunks (]c / [c).
+  5  Difference |A - B|   Absolute channel difference with Gain boost (G).
+
+Additional controls:
+  + / - / 0 / z1   Synchronized zoom in / out / Fit / 1:1 native pixels.
+  o                Toggle diff-region bounding boxes.
+  K                Cycle transparency backdrop (checkers / black / white / bg).
+  a                Cycle dimension-mismatch anchor (top-left / center / scale).
+  i                Toggle Pixel Inspector / Color Loupe crosshair.
+  x / gI           Toggle Visual Image Diff <-> Hex (or SVG <-> XML text).
+  >> / <<          In 3-way binary image conflicts: pick Local / Remote (:w
+                   writes the chosen image bytes and stages resolved).
+
+Commands:
+  :DiffBandit image [toggle|on|off|side-by-side|swipe|onion|diff|subtract]
 
 ==============================================================================
 MERCURIAL (HG)                                                *diffbandit-hg*

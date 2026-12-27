@@ -1,6 +1,7 @@
 local text = require("diffbandit.util.text")
 local hex = require("diffbandit.util.hex")
 local config_mod = require("diffbandit.config")
+local image_format = require("diffbandit.image.format")
 
 local M = {}
 
@@ -98,28 +99,51 @@ end
 -- UTF-8 like nvim does when it reads the file into a buffer.
 function M.from_file(path, label, config, encoding)
   local hex_config = config_mod.section(config, "ui", "hex")
-  local raw, raw_err, total_bytes = read_file_raw(path, hex.binary_read_limit(hex_config))
+  local read_limit = hex.binary_read_limit(hex_config)
+  if image_format.enabled(config) and image_format.is_image_path(path, config) then
+    read_limit = math.max(read_limit or 0, image_format.max_file_bytes(config))
+  end
+  local raw, raw_err, total_bytes = read_file_raw(path, read_limit)
   if not raw then
     return nil, raw_err
   end
   if hex.is_binary(raw) then
+    local img_meta = image_format.enabled(config) and image_format.parse_header(raw, path, total_bytes) or nil
+    local src
     if hex_config.enabled ~= false then
-      return from_hex_file(path, label, raw, config, total_bytes)
+      src = from_hex_file(path, label, raw, config, total_bytes)
+    else
+      src = {
+        path = path,
+        label = label or path,
+        lines = { "[DiffBandit: binary file hidden]" },
+        text = "[DiffBandit: binary file hidden]\n",
+        filetype = nil,
+        binary_hidden = true,
+      }
     end
-    return {
-      path = path,
-      label = label or path,
-      lines = { "[DiffBandit: binary file hidden]" },
-      text = "[DiffBandit: binary file hidden]\n",
-      filetype = nil,
-      binary_hidden = true,
-    }
+    if img_meta then
+      src.image_meta = img_meta
+      src.image_path = path
+      src.image_bytes = raw
+    end
+    return src
   end
 
   if encoding and encoding ~= "" and encoding ~= "utf-8" then
     raw = vim.iconv(raw, encoding, "utf-8") or raw
   end
-  return M.from_text(raw, path, label), nil
+  local src = M.from_text(raw, path, label)
+  if image_format.enabled(config) and image_format.svg_mode(config) ~= "off"
+      and (image_format.is_svg_path(path) or image_format.detect_bytes(raw) == "svg") then
+    local img_meta = image_format.parse_header(raw, path, total_bytes)
+    if img_meta and img_meta.is_svg then
+      src.image_meta = img_meta
+      src.image_path = path
+      src.image_bytes = raw
+    end
+  end
+  return src, nil
 end
 
 -- The file as stored on disk; a file not written yet reads as empty.

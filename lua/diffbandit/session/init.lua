@@ -30,6 +30,7 @@ local open_file = require("diffbandit.session.open_file")
 local events = require("diffbandit.events")
 local diff_fold = require("diffbandit.diff.fold")
 local session_render = require("diffbandit.session.render")
+local image_mod = require("diffbandit.image")
 
 local Session = {}
 Session.__index = Session
@@ -216,12 +217,26 @@ function Session.start(sources, config, opts)
   self.fold_group_states = {}
   self.syncing_folds = false
 
+  self.image_diff = image_mod.new(self, self.config)
+
   -- Optional Kitty graphics connector: resolves "kitty" or "cells" now and
   -- flips later if an "auto" probe answers (or the terminal rejects images).
   kitty.attach(self, {
     on_change = function()
       if self.disposed then
         return
+      end
+      local was_img = self.image_diff and self.image_diff.active
+      if self.image_diff and not self.image_diff.user_disabled then
+        self.image_diff:set_sources(self.left, self.right)
+      elseif self.image_diff and not kitty.enabled(self) then
+        self.image_diff.active = false
+        self.image_diff:hide()
+      end
+      local is_img = self.image_diff and self.image_diff.active
+      if was_img ~= is_img then
+        self:clear_keymaps()
+        self:setup_keymaps()
       end
       self:invalidate_render_caches()
       self:precompute_connector_core_width()
@@ -230,6 +245,11 @@ function Session.start(sources, config, opts)
     end,
     refresh = function()
       if self.disposed then
+        return
+      end
+      if self.image_diff and self.image_diff.active then
+        self.image_diff:invalidate()
+        self.image_diff:render()
         return
       end
       self.last_viewport_render_key = nil
@@ -252,6 +272,7 @@ function Session.start(sources, config, opts)
     session_render.ensure_source_text(self)
     self:apply_folds()
   end
+  self.image_diff:set_sources(self.left, self.right)
   self:precompute_connector_core_width()
   self:render()
   self:setup_autocmds()
@@ -262,7 +283,7 @@ function Session.start(sources, config, opts)
     queue_host.prefetch_neighbors(self, self.file_queue_index, 20)
   end
 
-  if self.current_chunk > 0 then
+  if self.current_chunk > 0 and not (self.image_diff and self.image_diff.active) then
     vim.schedule(function()
       if not self.disposed then
         local chunk = self.view.chunks[self.current_chunk]
@@ -307,6 +328,9 @@ end
 function Session:resize_layout()
   session_layout.resize(self)
   self.foreign_layout_key = layout.foreign_layout_key(self.tabpage, self:owned_windows())
+  if self.image_diff and self.image_diff.active then
+    self.image_diff:render()
+  end
 end
 
 -- Split windows this session lays out (content, gutters, sidecars, headers,
@@ -602,6 +626,21 @@ function Session:setup_autocmds()
     end, 0)
   end
   vim.api.nvim_create_autocmd({ "WinResized", "VimResized" }, { group = augroup, callback = on_resize })
+  vim.api.nvim_create_autocmd("TabEnter", {
+    group = augroup,
+    callback = function()
+      if self.disposed or vim.api.nvim_get_current_tabpage() ~= self.tabpage then
+        return
+      end
+      if self.image_diff and self.image_diff.active then
+        vim.schedule(function()
+          if not self.disposed and self.image_diff and self.image_diff.active then
+            self.image_diff:render()
+          end
+        end)
+      end
+    end,
+  })
   vim.api.nvim_create_autocmd("OptionSet", {
     group = augroup,
     pattern = rowmap.HEIGHT_OPTIONS,
@@ -1035,6 +1074,14 @@ function Session:setup_keymaps()
   end
   if self.pr_review and type(self.pr_review.bind_diff_keys) == "function" then
     self.pr_review:bind_diff_keys(self)
+  end
+  if self.image_diff then
+    self.image_diff:bind_keymaps({ self.left_buf, self.right_buf }, function(mode, buf, lhs, rhs, map_opts)
+      self:set_buffer_keymap(mode, buf, lhs, rhs, map_opts)
+    end)
+    if self.panel and self.panel.nav_buf then
+      self.image_diff:sync_panel_keymaps(self.panel.nav_buf)
+    end
   end
   keymaps.reassert_later(self, { self.left_buf, self.right_buf })
 end
@@ -1707,6 +1754,9 @@ function Session:dispose()
   end
   panel_mod.save_draft(self)
   self.disposed = true
+  if self.image_diff then
+    self.image_diff:dispose()
+  end
   diff_fold.unwatch(self)
   kitty.detach(self)
   self:clear_keymaps()
@@ -2212,6 +2262,9 @@ function Session:replace_sources(sources, opts)
     self:apply_folds(fold_opts)
   else
     self:clear_folds()
+  end
+  if self.image_diff then
+    self.image_diff:set_sources(self.left, self.right)
   end
   self:precompute_connector_core_width()
   self:render()
@@ -3044,6 +3097,10 @@ local function chunk_target_from_cursor(self, direction)
 end
 
 function Session:goto_next_chunk()
+  if self.image_diff and self.image_diff.active then
+    self.image_diff:step_region(1)
+    return
+  end
   if #self.view.chunks == 0 then
     return
   end
@@ -3067,6 +3124,10 @@ function Session:goto_next_chunk()
 end
 
 function Session:goto_prev_chunk()
+  if self.image_diff and self.image_diff.active then
+    self.image_diff:step_region(-1)
+    return
+  end
   if #self.view.chunks == 0 then
     return
   end
@@ -3090,6 +3151,20 @@ local function notify_action_result(ok, err)
     nvim.notify_info(err)
   end
   return ok, err
+end
+
+function Session:toggle_image_diff(force_on)
+  if not self.image_diff then
+    return false
+  end
+  return self.image_diff:toggle_visual(force_on)
+end
+
+function Session:set_image_mode(mode)
+  if not self.image_diff then
+    return false
+  end
+  return self.image_diff:set_mode(mode)
 end
 
 function Session:after_git_action(ok)

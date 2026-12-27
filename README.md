@@ -37,6 +37,16 @@ documents without distorting either one.
 - Smooth bezier connector ribbons in terminals that support the Kitty graphics
   protocol (Ghostty, Kitty, Rex, …), detected automatically with a fallback to
   the cell renderer everywhere else.
+- **Visual Image Diffing** when Kitty graphics are enabled (files, folders,
+  Git, jj, hg, Commit Panel, Commit Log, GitHub PR Reviews, and binary image
+  merge conflict picker): 5 interactive modes — **Side-by-Side (`1`)**,
+  **Swipe Curtain (`2`)**, **Onion Skin & Flicker/Auto-Blink (`3`)**,
+  **Perceptual Pixel Diff / Heatmap (`4`)** with navigable **Image Hunks
+  (`]c`/`[c`)**, and **Difference `|A−B|` with Gain Boost (`5`)**, plus
+  synchronized zoom/pan, transparency backdrop cycling (`K`), Pixel Inspector
+  loupe (`i`), default-visual SVG with `x` toggle to XML/Hex, built-in
+  zero-dependency PNG/BMP decoding, async CLI fallback (`magick`/`ffmpeg`/
+  `sips`/`resvg`/`rsvg-convert`), and optional Rust FFI ABI v3 acceleration.
 - Editable right-side target buffers for file, buffer, and Git worktree diffs,
   with normal Neovim writes, undo, syntax, LSP diagnostics, and completion.
 - Read-only source panes keep filetype-driven syntax highlighting without

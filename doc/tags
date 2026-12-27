@@ -93,6 +93,7 @@ diffbandit-gzg	diffbandit.txt	/*diffbandit-gzg*
 diffbandit-gzp	diffbandit.txt	/*diffbandit-gzp*
 diffbandit-hg	diffbandit.txt	/*diffbandit-hg*
 diffbandit-hunk-actions	diffbandit.txt	/*diffbandit-hunk-actions*
+diffbandit-image-diff	diffbandit.txt	/*diffbandit-image-diff*
 diffbandit-installation	diffbandit.txt	/*diffbandit-installation*
 diffbandit-jj	diffbandit.txt	/*diffbandit-jj*
 diffbandit-launcher	diffbandit.txt	/*diffbandit-launcher*

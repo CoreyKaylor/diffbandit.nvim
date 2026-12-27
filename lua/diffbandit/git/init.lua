@@ -2039,6 +2039,11 @@ function M.sources_for_entry(queue, index)
   if specs then
     local read_generation = generation
     local binary_limit = hex.binary_read_limit(queue.opts and queue.opts.hex, queue.opts and queue.opts.binary_view)
+    local image_format = require("diffbandit.image.format")
+    local cfg = require("diffbandit.state").get_config()
+    if image_format.enabled(cfg) and image_format.is_image_path(entry.path, cfg) then
+      binary_limit = math.max(binary_limit or 0, image_format.max_file_bytes(cfg))
+    end
     local read = M.read_blobs(queue.root, specs, binary_limit and { binary_limit = binary_limit } or nil)
     blob_memo = { root = queue.root, blobs = { [specs[1]] = read[1], [specs[2]] = read[2] } }
     stage_blobs = { head = read[1][1] or "", index = read[2][1] or "", generation = read_generation }

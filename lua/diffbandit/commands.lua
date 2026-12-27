@@ -392,6 +392,7 @@ local HELP_SECTIONS = {
       { ":[range]DiffBandit hunk apply-left|apply-right", "Apply hunk (or range) to opposite side" },
       { ":DiffBandit hunk apply-left-others|apply-right-others", "Apply to every hunk except the current one" },
       { ":DiffBandit fold [on|off|toggle|N]", "Toggle or configure unchanged-line folding (N context lines)" },
+      { ":DiffBandit image [mode|toggle|on|off]", "Toggle visual image diff or switch mode (side-by-side, swipe, onion, diff, subtract)" },
       { ":DiffBandit undo", "Undo the last DiffBandit action for the current file" },
     },
   },
@@ -799,6 +800,36 @@ local SUBCOMMANDS = {
     complete = function(sub_args, arglead)
       if #sub_args <= 1 then
         return filter_prefix({ "on", "off", "toggle" }, arglead)
+      end
+      return {}
+    end,
+  },
+  image = {
+    desc = "Toggle visual image diff or switch comparison mode",
+    run = function(args)
+      local arg = args[1]
+      if not arg or arg == "" or arg == "toggle" then
+        diffbandit.toggle_image_diff()
+        return
+      end
+      if arg == "on" then
+        diffbandit.toggle_image_diff(true)
+        return
+      end
+      if arg == "off" or arg == "hex" or arg == "xml" then
+        diffbandit.toggle_image_diff(false)
+        return
+      end
+      if not diffbandit.set_image_mode(arg) then
+        nvim.notify_error(
+          string.format("unknown image mode %q (expected side-by-side, swipe, onion, diff, subtract, on, off, or toggle)", arg),
+          "DiffBandit image"
+        )
+      end
+    end,
+    complete = function(sub_args, arglead)
+      if #sub_args <= 1 then
+        return filter_prefix({ "toggle", "on", "off", "side-by-side", "swipe", "onion", "diff", "subtract" }, arglead)
       end
       return {}
     end,

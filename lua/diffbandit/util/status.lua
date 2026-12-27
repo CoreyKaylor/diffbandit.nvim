@@ -112,6 +112,9 @@ local function count_staged_chunks(session)
 end
 
 local function hunk_position(session)
+  if session and session.image_diff and session.image_diff.active then
+    return session.image_diff:region_status()
+  end
   local total = #(session.view and session.view.chunks or {})
   if total == 0 then
     return "0/0"
@@ -154,6 +157,17 @@ local LINE_ENDING_LABELS = { lf = "LF", crlf = "CRLF", mixed = "mixed line endin
 -- without them), so a change of either is named in both headers instead.
 local function format_tags(left, right)
   local left_parts, right_parts = {}, {}
+  local image_format = require("diffbandit.image.format")
+  if left and left.image_meta then
+    local dims = image_format.format_dims(left.image_meta)
+    local sz = left.image_meta.bytes_size and image_format.format_size(left.image_meta.bytes_size) or nil
+    left_parts[#left_parts + 1] = sz and (dims .. " · " .. sz) or dims
+  end
+  if right and right.image_meta then
+    local dims = image_format.format_dims(right.image_meta)
+    local sz = right.image_meta.bytes_size and image_format.format_size(right.image_meta.bytes_size) or nil
+    right_parts[#right_parts + 1] = sz and (dims .. " · " .. sz) or dims
+  end
   local l, r = left.line_ending, right.line_ending
   if l and r and l ~= r then
     left_parts[#left_parts + 1] = LINE_ENDING_LABELS[l]
@@ -163,10 +177,8 @@ local function format_tags(left, right)
     left_parts[#left_parts + 1] = left.bom and "BOM" or "no BOM"
     right_parts[#right_parts + 1] = right.bom and "BOM" or "no BOM"
   end
-  if #left_parts == 0 then
-    return nil, nil
-  end
-  return "[" .. table.concat(left_parts, ", ") .. "]", "[" .. table.concat(right_parts, ", ") .. "]"
+  return #left_parts > 0 and ("[" .. table.concat(left_parts, ", ") .. "]") or nil,
+    #right_parts > 0 and ("[" .. table.concat(right_parts, ", ") .. "]") or nil
 end
 
 function M.build(session)

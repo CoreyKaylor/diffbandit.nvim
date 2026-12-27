@@ -3,7 +3,9 @@
 -- tables for the diff view. Extracted from git.lua; the git module injects
 -- its low-level readers via new() so the two modules stay cycle-free.
 local hex = require("diffbandit.util.hex")
+local image_format = require("diffbandit.image.format")
 local source_mod = require("diffbandit.util.source")
+local state = require("diffbandit.state")
 local document = require("diffbandit.util.document")
 
 local M = {}
@@ -175,9 +177,13 @@ function M.new(readers)
     return hex.is_binary(text or "")
   end
 
-  local function binary_read_opts(queue)
+  local function binary_read_opts(queue, path)
     local opts = queue and queue.opts or {}
     local limit = hex.binary_read_limit(opts.hex, opts.binary_view)
+    local cfg = state.get_config()
+    if path and image_format.enabled(cfg) and image_format.is_image_path(path, cfg) then
+      limit = math.max(limit or 0, image_format.max_file_bytes(cfg))
+    end
     return limit and { binary_limit = limit } or nil
   end
 
@@ -187,19 +193,43 @@ function M.new(readers)
     if not text then
       return nil, err
     end
+    local cfg = state.get_config()
+    local full_path = abs_path(root, path)
     local display_label = label_suffix and string.format("%s (%s)", path, label_suffix) or label
     local is_binary = hex.is_binary(text or "")
-    if is_binary and should_hex_source(queue, text) then
-      return source_from_hex(text, abs_path(root, path), display_label, metadata, queue.opts, total_bytes)
-    elseif is_binary then
-      return source_from_binary_notice(abs_path(root, path), display_label, metadata)
+    local img_meta = nil
+    if image_format.enabled(cfg) then
+      if is_binary then
+        img_meta = image_format.parse_header(text, path, total_bytes)
+      elseif image_format.svg_mode(cfg) ~= "off"
+          and (image_format.is_svg_path(path) or image_format.detect_bytes(text) == "svg") then
+        local m = image_format.parse_header(text, path, total_bytes)
+        if m and m.is_svg then
+          img_meta = m
+        end
+      end
     end
-    return source_from_text(
-      text,
-      abs_path(root, path),
-      display_label,
-      metadata
-    )
+    local src
+    if is_binary and should_hex_source(queue, text) then
+      src = source_from_hex(text, full_path, display_label, metadata, queue.opts, total_bytes)
+    elseif is_binary then
+      src = source_from_binary_notice(full_path, display_label, metadata)
+    else
+      src = source_from_text(
+        text,
+        full_path,
+        display_label,
+        metadata
+      )
+    end
+    if img_meta then
+      src.image_meta = img_meta
+      src.image_bytes = text
+      if metadata and metadata.git_target == "worktree" then
+        src.image_path = full_path
+      end
+    end
+    return src
   end
 
   local function classify_entry(queue, entry)
@@ -314,7 +344,7 @@ function M.new(readers)
           git_relpath = path,
         })
       end
-      local read_opts = binary_read_opts(queue)
+      local read_opts = binary_read_opts(queue, path)
       if mode == "unstaged" then
         return git_source(queue, path, string.format("%s (%s)", label_path, ref_label(opts, "index", "index")), function()
           local data, err, total_bytes = read_blob(root, ":" .. path, read_opts)
@@ -359,7 +389,7 @@ function M.new(readers)
         git_relpath = path,
       })
     end
-    local read_opts = binary_read_opts(queue)
+    local read_opts = binary_read_opts(queue, path)
     if mode == "staged" then
       return git_source(queue, path, string.format("%s (%s)", label_path, ref_label(opts, "index", "index")), function()
         local data, err, total_bytes = read_blob(root, ":" .. path, read_opts)

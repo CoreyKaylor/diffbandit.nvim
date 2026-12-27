@@ -26,6 +26,9 @@ local config_mod = require("diffbandit.config")
 local kitty = require("diffbandit.kitty")
 local events = require("diffbandit.events")
 local diff_fold = require("diffbandit.diff.fold")
+local hex = require("diffbandit.util.hex")
+local image_format = require("diffbandit.image.format")
+local image_mod = require("diffbandit.image")
 
 local Merge = {}
 Merge.__index = Merge
@@ -244,9 +247,16 @@ function Merge.data_from_texts(root, path, texts, config)
   local base_text = texts.base or ""
   local local_text = texts.local_text or ""
   local remote_text = texts.remote or ""
-  local base_lines = text.split_lines(base_text)
-  local local_lines = text.split_lines(local_text)
-  local remote_lines = text.split_lines(remote_text)
+  local is_binary_image = false
+  if image_format.enabled(config) then
+    local l_bin = hex.is_binary(local_text) and image_format.parse_header(local_text, path, #local_text) ~= nil
+    local r_bin = hex.is_binary(remote_text) and image_format.parse_header(remote_text, path, #remote_text) ~= nil
+    local b_bin = hex.is_binary(base_text) and image_format.parse_header(base_text, path, #base_text) ~= nil
+    is_binary_image = l_bin or r_bin or b_bin
+  end
+  local base_lines = is_binary_image and { "[DiffBandit: binary image conflict]" } or text.split_lines(base_text)
+  local local_lines = is_binary_image and { "[DiffBandit: local binary image]" } or text.split_lines(local_text)
+  local remote_lines = is_binary_image and { "[DiffBandit: remote binary image]" } or text.split_lines(remote_text)
   local conflicts, non_conflicting, local_hunks, remote_hunks =
     merge_model.build_regions(base_lines, local_lines, remote_lines, config or {})
   return {
@@ -255,6 +265,7 @@ function Merge.data_from_texts(root, path, texts, config)
     base_text = base_text,
     local_text = local_text,
     remote_text = remote_text,
+    is_binary_image = is_binary_image,
     has_local = texts.has_local ~= false,
     has_remote = texts.has_remote ~= false,
     base_lines = base_lines,
@@ -265,7 +276,7 @@ function Merge.data_from_texts(root, path, texts, config)
     non_conflicting = non_conflicting,
     local_hunks = local_hunks,
     remote_hunks = remote_hunks,
-    line_ending_warning = merge_model.line_ending_warning({
+    line_ending_warning = is_binary_image and nil or merge_model.line_ending_warning({
       base = base_text,
       local_text = local_text,
       remote = remote_text,
@@ -354,6 +365,12 @@ function Merge.start(data, config, opts)
   self.header_ns = vim.api.nvim_create_namespace("DiffBanditMergeHeader" .. tostring(self.id))
   self.root = data.root
   self.path = data.path
+  self.is_binary_image = data.is_binary_image == true
+  self.base_raw_bytes = data.base_text
+  self.local_raw_bytes = data.local_text
+  self.remote_raw_bytes = data.remote_text
+  self.image_conflict_picked = nil
+  self.image_conflict_bytes = nil
   self.base_lines = data.base_lines or {}
   self.local_lines = data.local_lines or {}
   self.remote_lines = data.remote_lines or {}
@@ -379,17 +396,35 @@ function Merge.start(data, config, opts)
   self.panel_message_lines = opts.panel_message_lines
   self.panel_amend = opts.panel_amend == true
   self.disposed = false
+  if self.is_binary_image then
+    self.image_diff = image_mod.new(self, self.config, {
+      conflict_mode = true,
+      on_pick = function(side)
+        self:pick_image_conflict(side)
+      end,
+    })
+  end
   -- Optional Kitty graphics connectors (one image per pair, see
   -- pair_renderer). A late "auto" probe answer or a runtime terminal error
   -- flips both pairs by rebuilding them.
   kitty.attach(self, {
     on_change = function()
       if not self.disposed then
+        if self.image_diff then
+          self:sync_image_conflict_sources()
+          self:clear_keymaps()
+          self:setup_keymaps()
+        end
         self:render({ force_pair_rebuild = true })
       end
     end,
     refresh = function()
       if self.disposed then
+        return
+      end
+      if self.image_diff and self.image_diff.active then
+        self.image_diff:invalidate()
+        self.image_diff:render()
         return
       end
       for _, pair in ipairs({ self.local_result_session, self.result_remote_session }) do
@@ -422,7 +457,7 @@ function Merge.start(data, config, opts)
 
   local ft = source_mod.detect_filetype(self.path)
   local result_path = self.host.result_path(self.root, self.path)
-  if result_path and can_use_real_result_buffer(result_path) then
+  if not self.is_binary_image and result_path and can_use_real_result_buffer(result_path) then
     self.result_editable = {
       target = "merge-result",
       path = document.normalize_path(result_path) or result_path,
@@ -575,10 +610,15 @@ function Merge.start(data, config, opts)
     set_win_width(self.panel.commit_win, panel_config.width or 42)
   end
   self:configure_windows()
+  if self.image_diff then
+    self:sync_image_conflict_sources()
+  end
   self:setup_autocmds()
   self:setup_keymaps()
   self:render()
-  self:run_auto_resolve()
+  if not self.is_binary_image then
+    self:run_auto_resolve()
+  end
   if self.panel_enabled then
     panel_mod.attach(self, {
       initial_selection = self.panel_initial_selection,
@@ -1373,6 +1413,14 @@ function Merge:setup_keymaps()
       end, keyhelp.opts(buf, "Folding", desc, fold_map_opts))
     end
   end
+  if self.image_diff then
+    self.image_diff:bind_keymaps({ self.local_buf, self.result_buf, self.remote_buf }, function(mode, buf, lhs, rhs, map_opts)
+      self:set_buffer_keymap(mode, buf, lhs, rhs, map_opts)
+    end)
+    if self.panel and self.panel.nav_buf then
+      self.image_diff:sync_panel_keymaps(self.panel.nav_buf)
+    end
+  end
   keymaps.reassert_later(self, { self.local_buf, self.result_buf, self.remote_buf })
 end
 
@@ -1673,6 +1721,11 @@ end
 
 function Merge:render(opts)
   opts = opts or {}
+  if self.image_diff and self.image_diff.active then
+    self:render_headers()
+    self.image_diff:render()
+    return true
+  end
   local result_tick = self.result_buf and vim.api.nvim_buf_get_changedtick(self.result_buf) or 0
   local next_result_lines = logical_buffer_lines(self.result_buf)
   -- Ticks alone cannot key reuse: switching merge files replaces the result
@@ -2724,6 +2777,13 @@ function Merge:accept_pair_hunk(side)
 end
 
 function Merge:accept(side)
+  if self.is_binary_image then
+    if side == "local" or side == "remote" then
+      return self:pick_image_conflict(side)
+    end
+    nvim.notify_warn("Binary image conflicts only support taking Local (>>) or Remote (<<)")
+    return false
+  end
   if side == "local" and not self.has_local then
     self.delete_result = true
     self:set_result_buffer_lines({})
@@ -2952,9 +3012,51 @@ function Merge:run_auto_resolve()
   end
 end
 
+function Merge:sync_image_conflict_sources()
+  if not self.image_diff then
+    return false
+  end
+  local lmeta = self.has_local and self.local_raw_bytes and #self.local_raw_bytes > 0
+    and image_format.parse_header(self.local_raw_bytes, self.path, #self.local_raw_bytes) or nil
+  local rmeta = self.has_remote and self.remote_raw_bytes and #self.remote_raw_bytes > 0
+    and image_format.parse_header(self.remote_raw_bytes, self.path, #self.remote_raw_bytes) or nil
+  local lsrc = lmeta and { path = self.path, label = self.path .. " (local)", image_meta = lmeta, image_bytes = self.local_raw_bytes } or nil
+  local rsrc = rmeta and { path = self.path, label = self.path .. " (remote)", image_meta = rmeta, image_bytes = self.remote_raw_bytes } or nil
+  return self.image_diff:set_sources(lsrc, rsrc)
+end
+
+function Merge:pick_image_conflict(side)
+  if not self.is_binary_image then
+    return false
+  end
+  self.image_conflict_picked = side
+  if side == "local" then
+    self.delete_result = not self.has_local
+    self.image_conflict_bytes = self.has_local and self.local_raw_bytes or nil
+  else
+    self.delete_result = not self.has_remote
+    self.image_conflict_bytes = self.has_remote and self.remote_raw_bytes or nil
+  end
+  if self.result_buf and vim.api.nvim_buf_is_valid(self.result_buf) then
+    pcall(vim.api.nvim_set_option_value, "modified", true, { buf = self.result_buf })
+  end
+  if self.image_diff then
+    self.image_diff.conflict_picked = side
+  end
+  nvim.notify_info(string.format("Selected %s image for %s (:w to resolve & stage)", side:upper(), tostring(self.path)))
+  self:render_headers()
+  return true
+end
+
 function Merge:resolve()
   local value
-  if not self.delete_result then
+  if self.is_binary_image then
+    if not self.image_conflict_picked then
+      nvim.notify_warn("Choose Local (>>) or Remote (<<) before resolving binary image conflict")
+      return false
+    end
+    value = self.delete_result and nil or self.image_conflict_bytes
+  elseif not self.delete_result then
     value = text.to_text(logical_buffer_lines(self.result_buf))
   end
   local ok, err = self.host.resolve(self, value)
@@ -3024,6 +3126,9 @@ function Merge:close(from_autocmd)
   panel_mod.save_draft(self)
   local result_status = self:result_status()
   self.disposed = true
+  if self.image_diff then
+    self.image_diff:dispose()
+  end
   smooth_scroll.flush(self.local_buf)
   smooth_scroll.flush(self.result_buf)
   smooth_scroll.flush(self.remote_buf)

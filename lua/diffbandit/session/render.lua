@@ -1886,6 +1886,22 @@ function M.ensure_source_text(session)
 end
 
 function M.render(session)
+  if session.image_diff and session.image_diff.active then
+    if session.kitty_state then
+      kitty_canvas.destroy(session)
+    end
+    for _, slot in ipairs({ "overview_left", "overview_right" }) do
+      if session.kitty_states and session.kitty_states[slot] then
+        kitty_canvas.destroy_state(session.kitty_states[slot])
+        session.kitty_states[slot] = nil
+      end
+    end
+    separator_bridge.close(session)
+    session:render_status_headers()
+    session.image_diff:render()
+    return
+  end
+
   local timing = perf_enabled(session)
   local t_total = timing and perf_now() or 0
   local stages = timing and {} or nil

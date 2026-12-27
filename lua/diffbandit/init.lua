@@ -1989,6 +1989,14 @@ function M.set_fold(enabled, opts)
   return call_current_session("set_fold_unchanged", enabled, opts)
 end
 
+function M.toggle_image_diff(force_on)
+  return call_current_session("toggle_image_diff", force_on)
+end
+
+function M.set_image_mode(mode)
+  return call_current_session("set_image_mode", mode)
+end
+
 -- Close the DiffBandit view in the current tab: a diff, merge, or folder
 -- session (with its tabpage) and/or a standalone commit panel. Under the
 -- bin/diffbandit launcher this quits nvim, matching the panel's close key.

@@ -118,6 +118,54 @@ local defaults = {
       show_ascii = true,
       show_offsets = true,
     },
+    image = {
+      -- Automatically render visual image diffs when Kitty graphics are active.
+      enabled = true,
+      -- Initial comparison mode: "side-by-side" | "swipe" | "onion" | "diff" | "subtract".
+      default_mode = "side-by-side",
+      -- SVG handling: "auto" (visual render by default, x/gI toggles XML),
+      -- "toggle" (XML diff by default, gI/x toggles visual), or "off".
+      svg = "auto",
+      -- Transparency backdrop: "auto" | "checker-dark" | "checker-light" | "black" | "white" | "theme".
+      backdrop = "auto",
+      -- YIQ perceptual diff sensitivity (0.0 .. 1.0; 0.05 matches pixelmatch).
+      diff_threshold = 0.05,
+      -- Suppress anti-aliasing edge pixels in Perceptual Pixel Diff mode.
+      ignore_antialiasing = true,
+      -- Pixel diff coloring: "mask" (semantic) | "heatmap" (delta magnitude).
+      diff_style = "mask",
+      -- Draw diff-region ("Image Hunk") bounding boxes.
+      show_boxes = true,
+      -- Auto-flicker comparator interval in ms (`B`).
+      blink_interval_ms = 500,
+      -- Dimension mismatch alignment: "top-left" | "center" | "scale".
+      anchor = "top-left",
+      -- Maximum image file size to read into the visual diff pipeline (bytes).
+      max_file_bytes = 25 * 1024 * 1024,
+      -- Downsample decoded cached images if either edge exceeds this many px.
+      max_decode_dim = 4096,
+      -- Viewport pixel budget for Kitty image transmission.
+      max_image_px = 8000000,
+      -- Memory budget (MB) for the decoded RGBA LRU cache.
+      cache_mb = 64,
+      -- Decoder preference: "auto" | "rust" | "builtin" | "magick" | "ffmpeg" | "sips".
+      decoder = "auto",
+      -- Show the compact telemetry/mode footer bar below the image canvas.
+      hud = true,
+      keys = {
+        toggle_hex = "x",
+        toggle_svg = "gI",
+        next_mode = "m",
+        prev_mode = "M",
+        flicker = "b",
+        auto_blink = "B",
+        backdrop = "K",
+        boxes = "o",
+        loupe = "i",
+        anchor = "a",
+        gain = "G",
+      },
+    },
     theme = {
       auto_refresh = true,
       background = nil, -- reference bg for blending when Normal has none (e.g. "#1e1e2e")
