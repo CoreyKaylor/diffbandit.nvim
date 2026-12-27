@@ -2150,6 +2150,64 @@ if vim.fn.executable("git") == 1 then
     assert_eq(dump.truncated, true, "Large binary dump should mark truncation")
     assert_eq(dump.lines[#dump.lines], "[DiffBandit: hex view truncated at 8 of 12 bytes]",
       "Large binary dump should include truncation notice")
+
+    local bounded_dump = hex_mod.dump(string.rep("\0", 8), {
+      max_bytes = 8,
+      bytes_per_row = 4,
+      total_bytes = 1048576,
+    })
+    assert_eq(bounded_dump.truncated, true, "Bounded binary dump should mark truncation from total_bytes")
+    assert_eq(bounded_dump.total_bytes, 1048576, "Bounded binary dump should preserve full total_bytes")
+    assert_eq(bounded_dump.lines[#bounded_dump.lines], "[DiffBandit: hex view truncated at 8 of 1048576 bytes]",
+      "Bounded binary dump notice should report full original size")
+  end
+
+  -- Issue #66: opening a committed modified large binary file from log/commit
+  -- review reads a bounded prefix, preserves total size, and opens promptly.
+  do
+    local repo = make_git_repo()
+    local bin_path = repo .. "/payload.bin"
+    local function make_bytes(seed, size)
+      local out = {}
+      local x = seed
+      for i = 1, size do
+        x = (x * 1103515245 + 12345) % 2147483648
+        out[i] = string.char(math.floor(x / 65536) % 256)
+      end
+      out[1] = "\0"
+      return table.concat(out)
+    end
+    write_binary_file(bin_path, make_bytes(1, 131072))
+    git_test_command({ "add", "payload.bin" }, repo)
+    commit_baseline(repo)
+    write_binary_file(bin_path, make_bytes(2, 131072))
+    git_test_command({ "add", "payload.bin" }, repo)
+    git_test_command({ "commit", "-m", "update binary payload" }, repo)
+
+    local rev = vim.trim(git_test_command({ "rev-parse", "HEAD" }, repo))
+    local t0 = vim.uv.hrtime()
+    local session, err = require("diffbandit").git_commit(rev, { root = repo })
+    local elapsed_ms = (vim.uv.hrtime() - t0) / 1e6
+    assert_eq(err, nil, "Modified large binary commit should open without error")
+    assert_eq(session ~= nil, true, "Modified large binary commit should return a session")
+    assert_eq(session.left.git_binary_hex, true, "Left side of committed binary should render as hex")
+    assert_eq(session.right.git_binary_hex, true, "Right side of committed binary should render as hex")
+    assert_eq(session.left.hex_total_bytes, 131072, "Left hex view should report full blob byte size")
+    assert_eq(session.right.hex_total_bytes, 131072, "Right hex view should report full blob byte size")
+    assert_eq(session.left.lines[#session.left.lines], "[DiffBandit: hex view truncated at 65536 of 131072 bytes]",
+      "Left hex truncation notice should include full blob size")
+    assert_eq(session.right.lines[#session.right.lines], "[DiffBandit: hex view truncated at 65536 of 131072 bytes]",
+      "Right hex truncation notice should include full blob size")
+    assert_eq(elapsed_ms < 2000, true,
+      "Opening a committed 128KB modified binary should not stall, got " .. tostring(elapsed_ms) .. "ms")
+    session:close()
+
+    -- Bounded disk read via source.from_file also preserves full total_bytes.
+    local disk_src, disk_err = source_mod.from_file(bin_path, "payload.bin", config)
+    assert_eq(disk_err, nil, "from_file on large binary should succeed")
+    assert_eq(disk_src.binary_hex, true, "from_file on large binary should produce hex source")
+    assert_eq(disk_src.hex_total_bytes, 131072, "from_file should report full file size")
+    assert_eq(disk_src.hex_truncated, true, "from_file should mark truncated")
   end
 
   local function make_action_session(queue)

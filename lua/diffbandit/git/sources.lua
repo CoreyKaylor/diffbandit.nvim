@@ -12,8 +12,12 @@ local function source_from_text(text, path, label, metadata)
   return source_mod.from_text(text, path, label, metadata)
 end
 
-local function source_from_hex(text, path, label, metadata, opts)
-  local dump = hex.dump(text or "", opts and opts.hex or {})
+local function source_from_hex(text, path, label, metadata, opts, total_bytes)
+  local hex_opts = opts and opts.hex or {}
+  if total_bytes then
+    hex_opts = vim.tbl_extend("force", {}, hex_opts, { total_bytes = total_bytes })
+  end
+  local dump = hex.dump(text or "", hex_opts)
   local source = {
     path = path,
     label = label or path,
@@ -171,16 +175,22 @@ function M.new(readers)
     return hex.is_binary(text or "")
   end
 
+  local function binary_read_opts(queue)
+    local opts = queue and queue.opts or {}
+    local limit = hex.binary_read_limit(opts.hex, opts.binary_view)
+    return limit and { binary_limit = limit } or nil
+  end
+
   local function git_source(queue, path, label, reader, metadata)
     local root = queue.root
-    local text, err, label_suffix = reader()
+    local text, err, label_suffix, total_bytes = reader()
     if not text then
       return nil, err
     end
     local display_label = label_suffix and string.format("%s (%s)", path, label_suffix) or label
     local is_binary = hex.is_binary(text or "")
     if is_binary and should_hex_source(queue, text) then
-      return source_from_hex(text, abs_path(root, path), display_label, metadata, queue.opts)
+      return source_from_hex(text, abs_path(root, path), display_label, metadata, queue.opts, total_bytes)
     elseif is_binary then
       return source_from_binary_notice(abs_path(root, path), display_label, metadata)
     end
@@ -304,24 +314,29 @@ function M.new(readers)
           git_relpath = path,
         })
       end
+      local read_opts = binary_read_opts(queue)
       if mode == "unstaged" then
         return git_source(queue, path, string.format("%s (%s)", label_path, ref_label(opts, "index", "index")), function()
-          return read_blob(root, ":" .. path)
+          local data, err, total_bytes = read_blob(root, ":" .. path, read_opts)
+          return data, err, nil, total_bytes
         end, { git_side = side, git_target = "index", git_ref = ref_label(opts, "index", "index"), git_relpath = path, git_entry_kind = entry.kind })
       elseif mode == "staged" then
         return git_source(queue, path, string.format("%s (%s)", label_path, ref_label(opts, "base", opts.base or "HEAD")), function()
-          return read_blob(root, (opts.base or "HEAD") .. ":" .. path)
+          local data, err, total_bytes = read_blob(root, (opts.base or "HEAD") .. ":" .. path, read_opts)
+          return data, err, nil, total_bytes
         end, { git_side = side, git_target = "head", git_ref = opts.base or "HEAD", git_relpath = path, git_entry_kind = entry.kind })
       elseif mode == "all" then
         -- base_label names a computed base (a merge base) for display.
         local ref = opts.unborn_head and "empty tree" or (opts.base_label or opts.base or "HEAD")
         local base_label = opts.base_label or ref_label(opts, "base", opts.base or "HEAD")
         return git_source(queue, path, string.format("%s (%s)", label_path, base_label), function()
-          return read_blob(root, (opts.base or "HEAD") .. ":" .. path)
+          local data, err, total_bytes = read_blob(root, (opts.base or "HEAD") .. ":" .. path, read_opts)
+          return data, err, nil, total_bytes
         end, { git_side = side, git_target = "head", git_ref = ref, git_relpath = path, git_entry_kind = entry.kind })
       elseif mode == "rev" then
         return git_source(queue, path, string.format("%s (%s)", label_path, opts.base), function()
-          return read_blob(root, opts.base .. ":" .. path)
+          local data, err, total_bytes = read_blob(root, opts.base .. ":" .. path, read_opts)
+          return data, err, nil, total_bytes
         end, { git_side = side, git_target = "rev", git_ref = opts.base, git_relpath = path, git_entry_kind = entry.kind })
       end
     end
@@ -344,15 +359,18 @@ function M.new(readers)
         git_relpath = path,
       })
     end
+    local read_opts = binary_read_opts(queue)
     if mode == "staged" then
       return git_source(queue, path, string.format("%s (%s)", label_path, ref_label(opts, "index", "index")), function()
-        return read_blob(root, ":" .. path)
+        local data, err, total_bytes = read_blob(root, ":" .. path, read_opts)
+        return data, err, nil, total_bytes
       end, { git_side = side, git_target = "index", git_ref = ref_label(opts, "index", "index"), git_relpath = path, git_entry_kind = entry.kind })
     elseif mode == "rev" then
       local target_rev = entry.stash_untracked_rev or opts.target
       local target_label = entry.stash_untracked_rev and (tostring(opts.target) .. " untracked") or opts.target
       return git_source(queue, path, string.format("%s (%s)", label_path, target_label), function()
-        return read_blob(root, target_rev .. ":" .. path)
+        local data, err, total_bytes = read_blob(root, target_rev .. ":" .. path, read_opts)
+        return data, err, nil, total_bytes
       end, { git_side = side, git_target = "rev", git_ref = target_label, git_relpath = path, git_entry_kind = entry.kind })
     end
 
@@ -362,9 +380,9 @@ function M.new(readers)
       if opts.use_buffer ~= false and has_modified_loaded_buffer(root, path) then
         return read_worktree(root, path, opts.use_buffer)
       end
-      local raw, raw_err = read_worktree_raw(root, path)
+      local raw, raw_err, total_bytes = read_worktree_raw(root, path, read_opts)
       if raw then
-        return raw, nil, ref_label(opts, "worktree", "working tree")
+        return raw, nil, ref_label(opts, "worktree", "working tree"), total_bytes
       end
       return nil, raw_err
     end, {

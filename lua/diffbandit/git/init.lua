@@ -2,6 +2,7 @@ local process = require("diffbandit.util.process")
 local text = require("diffbandit.util.text")
 local document = require("diffbandit.util.document")
 local git_sources = require("diffbandit.git.sources")
+local hex = require("diffbandit.util.hex")
 
 local M = {}
 
@@ -622,7 +623,7 @@ local function entry_uses_modified_buffer(root, entry)
     or false
 end
 
-local function read_worktree_raw(root, path)
+local function read_worktree_raw(root, path, read_opts)
   local full_path = abs_path(root, path)
   local uv = vim.uv or vim.loop
   local stat = uv.fs_stat(full_path)
@@ -633,12 +634,30 @@ local function read_worktree_raw(root, path)
   if not fd then
     return nil, tostring(open_err or ("unable to open worktree file: " .. full_path))
   end
+  local limit = read_opts and read_opts.binary_limit or nil
+  if limit and stat.size > limit then
+    local head, head_err = uv.fs_read(fd, limit, 0)
+    if head == nil then
+      uv.fs_close(fd)
+      return nil, tostring(head_err or ("unable to read worktree file: " .. full_path))
+    end
+    if hex.is_binary(head) then
+      uv.fs_close(fd)
+      return head, nil, stat.size
+    end
+    local tail, tail_err = uv.fs_read(fd, stat.size - limit, limit)
+    uv.fs_close(fd)
+    if tail == nil then
+      return nil, tostring(tail_err or ("unable to read worktree file: " .. full_path))
+    end
+    return head .. tail, nil, stat.size
+  end
   local data, read_err = uv.fs_read(fd, stat.size, 0)
   uv.fs_close(fd)
   if data == nil then
     return nil, tostring(read_err or ("unable to read worktree file: " .. full_path))
   end
-  return data, nil
+  return data, nil, stat.size
 end
 
 -- The worktree file as stored, or the text a modified loaded buffer would
@@ -666,10 +685,113 @@ end
 -- Blobs already read for the file being loaded (see sources_for_entry).
 local blob_memo
 
-local function read_blob(root, spec)
+-- Start a bounded `git cat-file --batch` reader: reads the exact blob size
+-- from the header and stops early once `binary_limit` bytes have arrived for
+-- a binary blob, avoiding buffering multi-megabyte binaries into Neovim.
+local function start_bounded_blob(root, spec, binary_limit)
+  local state = {
+    header_buf = "",
+    total_size = nil,
+    non_blob = false,
+    chunks = {},
+    body_len = 0,
+    binary_checked = false,
+    early_binary = false,
+  }
+  local ok, handle = pcall(vim.system, git_cmd(root, { "cat-file", "--batch" }), {
+    text = false,
+    stdin = spec .. "\n",
+    stdout = function(err, data)
+      if err or not data or state.early_binary or state.non_blob then
+        return
+      end
+      if state.total_size == nil then
+        state.header_buf = state.header_buf .. data
+        local nl = state.header_buf:find("\n", 1, true)
+        if not nl then
+          return
+        end
+        local header = state.header_buf:sub(1, nl - 1)
+        local rest = state.header_buf:sub(nl + 1)
+        state.header_buf = ""
+        local oid, kind, sz = header:match("^(%x+) (%S+) (%d+)$")
+        if not oid then
+          state.total_size = -1
+          return
+        end
+        if kind ~= "blob" then
+          state.non_blob = true
+          state.total_size = -1
+          return
+        end
+        state.total_size = tonumber(sz)
+        data = rest
+      end
+      if data == "" then
+        return
+      end
+      state.chunks[#state.chunks + 1] = data
+      state.body_len = state.body_len + #data
+      if not state.binary_checked and state.total_size > binary_limit and state.body_len >= binary_limit then
+        state.binary_checked = true
+        local prefix = table.concat(state.chunks):sub(1, binary_limit)
+        if hex.is_binary(prefix) then
+          state.early_binary = true
+          state.chunks = { prefix }
+          state.body_len = #prefix
+          if state.handle then
+            pcall(function()
+              state.handle:kill("sigterm")
+            end)
+          end
+        end
+      end
+    end,
+  })
+  if not ok then
+    return { spawn_error = tostring(handle) }
+  end
+  state.handle = handle
+  return state
+end
+
+local function finish_bounded_blob(root, spec, state)
+  if state.spawn_error then
+    return nil, state.spawn_error, nil
+  end
+  local res = state.handle:wait()
+  if state.early_binary then
+    return state.chunks[1], nil, state.total_size
+  end
+  if state.non_blob then
+    local output, err = git_output(root, { "show", "--no-ext-diff", spec })
+    return output, err, output and #output or nil
+  end
+  if res.code ~= 0 or not state.total_size or state.total_size < 0 then
+    local msg = vim.trim(res.stderr or "")
+    if msg == "" then
+      msg = "unable to read git blob: " .. tostring(spec)
+    end
+    return nil, msg, nil
+  end
+  local full = table.concat(state.chunks)
+  if #full < state.total_size then
+    return nil, "truncated git blob: " .. tostring(spec), nil
+  end
+  if #full > state.total_size then
+    full = full:sub(1, state.total_size)
+  end
+  return full, nil, state.total_size
+end
+
+local function read_blob(root, spec, read_opts)
   local hit = blob_memo and blob_memo.root == root and blob_memo.blobs[spec]
   if hit then
-    return hit[1], hit[2]
+    return hit[1], hit[2], hit[3]
+  end
+  local binary_limit = read_opts and read_opts.binary_limit or nil
+  if binary_limit and vim.system and type(spec) == "string" and not spec:find("\n", 1, true) then
+    return finish_bounded_blob(root, spec, start_bounded_blob(root, spec, binary_limit))
   end
   local output, err = git_output(root, { "show", "--no-ext-diff", spec })
   if not output then
@@ -1916,7 +2038,8 @@ function M.sources_for_entry(queue, index)
   local stage_blobs
   if specs then
     local read_generation = generation
-    local read = M.read_blobs(queue.root, specs)
+    local binary_limit = hex.binary_read_limit(queue.opts and queue.opts.hex, queue.opts and queue.opts.binary_view)
+    local read = M.read_blobs(queue.root, specs, binary_limit and { binary_limit = binary_limit } or nil)
     blob_memo = { root = queue.root, blobs = { [specs[1]] = read[1], [specs[2]] = read[2] } }
     stage_blobs = { head = read[1][1] or "", index = read[2][1] or "", generation = read_generation }
   end
@@ -1963,8 +2086,28 @@ function M.read_head(root, path, base)
 end
 
 -- read_blob() for several specs at once, concurrently. Returns a list of
--- { text, err } in spec order.
-function M.read_blobs(root, specs)
+-- { text, err, total_bytes } in spec order.
+function M.read_blobs(root, specs, read_opts)
+  local binary_limit = read_opts and read_opts.binary_limit or nil
+  if binary_limit and vim.system then
+    local states = {}
+    for index, spec in ipairs(specs) do
+      if type(spec) == "string" and not spec:find("\n", 1, true) then
+        states[index] = start_bounded_blob(root, spec, binary_limit)
+      end
+    end
+    local results = {}
+    for index, spec in ipairs(specs) do
+      if states[index] then
+        local data, err, total_size = finish_bounded_blob(root, spec, states[index])
+        results[index] = { data, err, total_size }
+      else
+        local data, err = git_output(root, { "show", "--no-ext-diff", spec })
+        results[index] = { data, err }
+      end
+    end
+    return results
+  end
   local cmds = {}
   for index, spec in ipairs(specs) do
     cmds[index] = git_cmd(root, { "show", "--no-ext-diff", spec })

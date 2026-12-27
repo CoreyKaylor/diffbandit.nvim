@@ -5,6 +5,14 @@ local native = require("diffbandit.native")
 
 local M = {}
 
+-- Guard block-level word diffing and single-line inner emphasis against
+-- huge blocks (e.g. large binary/minified/generated files) that would stall
+-- the UI in O(N*D) token Myers. When skipped, render_intraline_spans still
+-- computes per-line emphasis lazily for visible viewport rows only.
+local MAX_WORD_DIFF_BLOCK_LINES = 800
+local MAX_WORD_DIFF_BLOCK_BYTES = 131072
+local MAX_INNER_LINE_BYTES = 32768
+
 local function classify(count_a, count_b)
   if count_a == 0 and count_b > 0 then
     return "add"
@@ -58,9 +66,15 @@ local function block_sub_hunks(left_lines, right_lines, range)
   if c1 == 0 or c2 == 0 then
     return nil, nil
   end
+  if (c1 + c2) > MAX_WORD_DIFF_BLOCK_LINES then
+    return nil, nil
+  end
 
   local t1 = table.concat(left_lines, "\n", s1 + 1, e1)
   local t2 = table.concat(right_lines, "\n", s2 + 1, e2)
+  if (#t1 + #t2) > MAX_WORD_DIFF_BLOCK_BYTES then
+    return nil, nil
+  end
   local ok, sub_blocks = pcall(word_diff.compare_and_split, t1, t2, c1, c2)
   if not ok then
     return nil, nil
@@ -139,6 +153,89 @@ local function mark_eol_change(hunks, left_lines, right_lines, eol)
   }
 end
 
+-- O(N) row-aligned hunk comparison for binary / hex-dump views. Hex rows
+-- represent fixed byte offsets, so comparing row i against row i keeps
+-- offsets aligned side-by-side and avoids running O(N*D) LCS/word-diff over
+-- thousands of hex rows (whether in pure Lua or native FFI). Intra-line hex
+-- byte emphasis is still computed lazily for visible rows during rendering.
+function M.compute_aligned_hunks(left_lines, right_lines)
+  left_lines = left_lines or {}
+  right_lines = right_lines or {}
+  local n1, n2 = #left_lines, #right_lines
+  if n1 == 0 and n2 == 0 then
+    return {}, nil
+  end
+  if n1 == 0 then
+    return {
+      {
+        index = 1,
+        type = "add",
+        left = { start = 0, count = 0 },
+        right = { start = 1, count = n2 },
+      },
+    }, nil
+  end
+  if n2 == 0 then
+    return {
+      {
+        index = 1,
+        type = "delete",
+        left = { start = 1, count = n1 },
+        right = { start = 0, count = 0 },
+      },
+    }, nil
+  end
+
+  local hunks = {}
+  local common = math.min(n1, n2)
+  local i = 1
+  local tail_absorbed = false
+
+  while i <= common do
+    if left_lines[i] == right_lines[i] then
+      i = i + 1
+    else
+      local start = i
+      while i <= common and left_lines[i] ~= right_lines[i] do
+        i = i + 1
+      end
+      local left_count = i - start
+      local right_count = i - start
+      if i > common and n1 ~= n2 then
+        left_count = n1 - start + 1
+        right_count = n2 - start + 1
+        tail_absorbed = true
+      end
+      hunks[#hunks + 1] = {
+        index = #hunks + 1,
+        type = "change",
+        left = { start = start, count = left_count },
+        right = { start = start, count = right_count },
+      }
+    end
+  end
+
+  if not tail_absorbed and n1 ~= n2 then
+    if n2 > n1 then
+      hunks[#hunks + 1] = {
+        index = #hunks + 1,
+        type = "add",
+        left = { start = n1, count = 0 },
+        right = { start = n1 + 1, count = n2 - n1 },
+      }
+    else
+      hunks[#hunks + 1] = {
+        index = #hunks + 1,
+        type = "delete",
+        left = { start = n2 + 1, count = n1 - n2 },
+        right = { start = n2, count = 0 },
+      }
+    end
+  end
+
+  return hunks, nil
+end
+
 -- `eol` ({ left = bool, right = bool }, optional) says whether each side's
 -- last line ends in a newline; omitted, both are taken to.
 function M.compute_hunks_from_lines(left_lines, right_lines, opts, eol)
@@ -204,13 +301,8 @@ end
 -- is reported as `add_start` (rendered as an appended green tail); all other
 -- difference ranges become emphasis spans.
 function M.changed_spans(left_line, right_line)
-  local api = native.get()
-  if api then
-    local spans = api.changed_spans(left_line or "", right_line or "")
-    if spans then
-      return spans
-    end
-  end
+  left_line = left_line or ""
+  right_line = right_line or ""
   local right_len = #right_line
   if left_line == right_line then
     return {
@@ -221,6 +313,24 @@ function M.changed_spans(left_line, right_line)
       change_end = 0,
       add_start = nil,
     }
+  end
+  if (#left_line + right_len) > MAX_INNER_LINE_BYTES then
+    return {
+      left = {},
+      right_changes = {},
+      prefix_len = 0,
+      right_len = right_len,
+      change_end = 0,
+      add_start = nil,
+    }
+  end
+
+  local api = native.get()
+  if api then
+    local spans = api.changed_spans(left_line, right_line)
+    if spans then
+      return spans
+    end
   end
 
   local prefix = 0

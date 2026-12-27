@@ -18,6 +18,9 @@ local myers = require("diffbandit.diff.myers_lcs")
 
 local M = {}
 
+local WORD_MYERS_OPTS = { max_edit_distance = 4000, abort_on_too_big = true }
+local PUNCT_MYERS_OPTS = { max_edit_distance = 4000 }
+
 local str_byte = string.byte
 local str_sub = string.sub
 
@@ -490,7 +493,7 @@ local function compare_punctuation(text1, text2)
     return {}
   end
 
-  local unchanged = unchanged_from_changes(myers.diff(chars1, chars2), n1, n2)
+  local unchanged = unchanged_from_changes(myers.diff(chars1, chars2, PUNCT_MYERS_OPTS), n1, n2)
   if #unchanged == 0 then
     return {}
   end
@@ -666,7 +669,7 @@ function M.inner_fragments(text1, text2)
     keys2[i] = w.key
   end
 
-  local unchanged = unchanged_from_changes(myers.diff(keys1, keys2), #words1, #words2)
+  local unchanged = unchanged_from_changes(myers.diff(keys1, keys2, WORD_MYERS_OPTS), #words1, #words2)
   unchanged = optimize_word_chunks(text1, text2, words1, words2, unchanged)
 
   local changes = match_adjustment_delimiters(text1, text2, words1, words2, unchanged)
@@ -891,7 +894,7 @@ function M.compare_and_split(text1, text2, count1, count2)
     keys2[i] = w.key
   end
 
-  local unchanged = unchanged_from_changes(myers.diff(keys1, keys2), n1, n2)
+  local unchanged = unchanged_from_changes(myers.diff(keys1, keys2, WORD_MYERS_OPTS), n1, n2)
   unchanged = optimize_word_chunks(text1, text2, words1, words2, unchanged)
   local changed = changes_from_unchanged(unchanged, n1, n2)
   local blocks = split_word_blocks(text1, text2, words1, words2, unchanged)

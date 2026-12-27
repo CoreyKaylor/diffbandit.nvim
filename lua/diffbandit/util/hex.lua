@@ -34,6 +34,23 @@ function M.is_binary(text)
   return limit > 0 and (control / limit) > 0.30
 end
 
+function M.binary_read_limit(hex_opts, binary_view)
+  if binary_view == "none" then
+    return 8192
+  end
+  if hex_opts and hex_opts.enabled == false then
+    return 8192
+  end
+  if hex_opts and hex_opts.max_bytes ~= nil then
+    local n = tonumber(hex_opts.max_bytes)
+    if n and n > 0 then
+      return math.max(8192, n)
+    end
+    return nil
+  end
+  return 65536
+end
+
 local function offset_width(total_bytes)
   local highest = math.max(0, total_bytes - 1)
   local width = #string.format("%X", highest)
@@ -49,11 +66,12 @@ function M.dump(text, opts)
   end
 
   local max_bytes = tonumber(opts.max_bytes)
-  local total = #text
-  local visible = total
-  local truncated = false
+  local raw_len = #text
+  local total = math.max(raw_len, tonumber(opts.total_bytes) or raw_len)
+  local visible = raw_len
+  local truncated = total > raw_len
   if max_bytes and max_bytes > 0 and total > max_bytes then
-    visible = max_bytes
+    visible = math.min(raw_len, max_bytes)
     truncated = true
   end
 

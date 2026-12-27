@@ -429,3 +429,96 @@ do
   assert_eq(name({ path = "a.lua", label = "a.lua (missing left)" }, "left"), "a.lua (missing left)",
     "relative source falls back to its label")
 end
+
+-- Issue #66: binary / hex sources use O(N) row-aligned hunks instead of
+-- running O(N*D) word-level Myers over thousands of hex rows.
+do
+  local h_empty = diff.compute_aligned_hunks({}, {})
+  assert_eq(#h_empty, 0, "aligned hunks: both empty")
+
+  local h_add = diff.compute_aligned_hunks({}, { "a", "b" })
+  assert_eq(#h_add, 1, "aligned hunks: pure add count")
+  assert_eq(h_add[1].type, "add", "aligned hunks: pure add type")
+  assert_eq(h_add[1].left.start, 0, "aligned hunks: pure add left start")
+  assert_eq(h_add[1].right.start, 1, "aligned hunks: pure add right start")
+  assert_eq(h_add[1].right.count, 2, "aligned hunks: pure add right count")
+
+  local h_del = diff.compute_aligned_hunks({ "a", "b" }, {})
+  assert_eq(#h_del, 1, "aligned hunks: pure delete count")
+  assert_eq(h_del[1].type, "delete", "aligned hunks: pure delete type")
+  assert_eq(h_del[1].left.count, 2, "aligned hunks: pure delete left count")
+
+  -- Identical prefix, middle change, identical row, then trailing add.
+  local h_mix = diff.compute_aligned_hunks(
+    { "same1", "old2", "same3" },
+    { "same1", "new2", "same3", "extra4", "extra5" }
+  )
+  assert_eq(#h_mix, 2, "aligned hunks: change + trailing add")
+  assert_eq(h_mix[1].type, "change", "aligned hunks: first hunk is change")
+  assert_eq(h_mix[1].left.start, 2, "aligned hunks: change left start")
+  assert_eq(h_mix[1].left.count, 1, "aligned hunks: change left count")
+  assert_eq(h_mix[2].type, "add", "aligned hunks: second hunk is trailing add")
+  assert_eq(h_mix[2].left.start, 3, "aligned hunks: trailing add anchors after last left row")
+  assert_eq(h_mix[2].right.start, 4, "aligned hunks: trailing add right start")
+  assert_eq(h_mix[2].right.count, 2, "aligned hunks: trailing add right count")
+
+  -- Contiguous trailing change absorbs extra tail lines into one change hunk.
+  local h_tail = diff.compute_aligned_hunks({ "same", "old2" }, { "same", "new2", "new3" })
+  assert_eq(#h_tail, 1, "aligned hunks: trailing diff merges excess tail")
+  assert_eq(h_tail[1].type, "change", "aligned hunks: merged tail is change")
+  assert_eq(h_tail[1].left.count, 1, "aligned hunks: merged tail left count")
+  assert_eq(h_tail[1].right.count, 2, "aligned hunks: merged tail right count")
+
+  -- document.get_or_build bypasses compute_hunks_from_lines for binary hex
+  -- sources and finishes a full 64KB (4096-line) binary diff quickly.
+  local hex_lines_l, hex_lines_r = {}, {}
+  for i = 1, 4096 do
+    hex_lines_l[i] = string.format("%02X %02X 00 11 22 33 44 55 66 77 88 99 AA BB CC DD  |................|", i % 256, (i * 3) % 256)
+    hex_lines_r[i] = string.format("%02X %02X FF EE DD CC BB AA 99 88 77 66 55 44 33 22  |................|", (i + 1) % 256, (i * 5) % 256)
+  end
+  local bin_sources = {
+    left = {
+      path = "a.bin",
+      label = "a.bin (left)",
+      lines = hex_lines_l,
+      text = table.concat(hex_lines_l, "\n") .. "\n",
+      git_binary_hex = true,
+    },
+    right = {
+      path = "a.bin",
+      label = "a.bin (right)",
+      lines = hex_lines_r,
+      text = table.concat(hex_lines_r, "\n") .. "\n",
+      git_binary_hex = true,
+    },
+  }
+  local count, restore = spy_compute()
+  local t0 = vim.uv.hrtime()
+  local model, err = diff_document.get_or_build(bin_sources, config, {})
+  local elapsed_ms = (vim.uv.hrtime() - t0) / 1e6
+  restore()
+  assert_eq(err, nil, "64KB binary document build should succeed")
+  assert_eq(count.n, 0, "binary hex sources should bypass compute_hunks_from_lines")
+  assert_eq(#model.hunks, 1, "completely different 64KB hex dumps yield one aligned change hunk")
+  assert_eq(elapsed_ms < 500, true, "64KB binary document build should finish quickly, got " .. tostring(elapsed_ms) .. "ms")
+
+  -- Defense-in-depth: huge non-binary change blocks and giant single lines
+  -- also stay bounded instead of stalling in word-diff Myers.
+  local big_l, big_r = {}, {}
+  for i = 1, 1000 do
+    big_l[i] = string.format("token_%d alpha beta gamma delta %d", i, i * 7)
+    big_r[i] = string.format("other_%d epsilon zeta eta theta %d", i, i * 11)
+  end
+  local t1 = vim.uv.hrtime()
+  local big_hunks, big_err = diff.compute_hunks_from_lines(big_l, big_r, {})
+  local big_ms = (vim.uv.hrtime() - t1) / 1e6
+  assert_eq(big_err, nil, "large non-binary diff should succeed")
+  assert_eq(#big_hunks >= 1, true, "large non-binary diff should emit hunks")
+  assert_eq(big_ms < 1000, true, "large non-binary diff should stay bounded, got " .. tostring(big_ms) .. "ms")
+
+  local t2 = vim.uv.hrtime()
+  local giant_spans = diff.changed_spans(string.rep("foo bar ", 5000), string.rep("baz qux ", 5000))
+  local giant_ms = (vim.uv.hrtime() - t2) / 1e6
+  assert_eq(type(giant_spans), "table", "giant single-line changed_spans should return a table")
+  assert_eq(giant_ms < 200, true, "giant single-line changed_spans should bail out fast, got " .. tostring(giant_ms) .. "ms")
+end

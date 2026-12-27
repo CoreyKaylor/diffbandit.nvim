@@ -9,7 +9,19 @@ local M = {}
 
 local LRU_CAP = 8
 
-local function diff_key(diff_opts)
+local function is_binary_source(source)
+  return source ~= nil and (
+    source.binary_hex == true
+    or source.git_binary_hex == true
+    or source.binary_hidden == true
+    or source.git_binary_hidden == true
+  )
+end
+
+local function diff_key(diff_opts, binary)
+  if binary then
+    return "bin"
+  end
   diff_opts = diff_opts or {}
   return diff_opts.ignore_whitespace and "iw" or "w"
 end
@@ -32,8 +44,9 @@ end
 function M.identity_key(sources, config)
   local left = sources and sources.left or {}
   local right = sources and sources.right or {}
+  local binary = is_binary_source(left) or is_binary_source(right)
   return table.concat({
-    diff_key((config or {}).diff),
+    diff_key((config or {}).diff, binary),
     digest_source(left),
     digest_source(right),
   }, "|")
@@ -145,7 +158,8 @@ function M.get_or_build(sources, config, opts)
     return nil, "missing sources"
   end
   config = config or {}
-  local dkey = diff_key(config.diff)
+  local binary = is_binary_source(sources.left) or is_binary_source(sources.right)
+  local dkey = diff_key(config.diff, binary)
   local store = opts.store or sources
   local lru = opts.lru
   local identity = M.identity_key(sources, config)
@@ -169,8 +183,13 @@ function M.get_or_build(sources, config, opts)
 
   local left_lines = sources.left.lines or {}
   local right_lines = sources.right.lines or {}
-  local hunks, err = diff.compute_hunks_from_lines(left_lines, right_lines, config.diff or {},
-    { left = sources.left.eol, right = sources.right.eol })
+  local hunks, err
+  if binary then
+    hunks, err = diff.compute_aligned_hunks(left_lines, right_lines)
+  else
+    hunks, err = diff.compute_hunks_from_lines(left_lines, right_lines, config.diff or {},
+      { left = sources.left.eol, right = sources.right.eol })
+  end
   if err then
     return nil, err
   end

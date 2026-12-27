@@ -38,7 +38,7 @@ function M.from_text(value, path, label, metadata)
   return source
 end
 
-local function read_file_raw(path)
+local function read_file_raw(path, binary_limit)
   local uv = vim.uv or vim.loop
   local stat = uv.fs_stat(path)
   if not stat then
@@ -48,16 +48,37 @@ local function read_file_raw(path)
   if not fd then
     return nil, tostring(open_err or ("Unable to open file: " .. path))
   end
+  if binary_limit and stat.size > binary_limit then
+    local head, head_err = uv.fs_read(fd, binary_limit, 0)
+    if head == nil then
+      uv.fs_close(fd)
+      return nil, tostring(head_err or ("Unable to read file: " .. path))
+    end
+    if hex.is_binary(head) then
+      uv.fs_close(fd)
+      return head, nil, stat.size
+    end
+    local tail, tail_err = uv.fs_read(fd, stat.size - binary_limit, binary_limit)
+    uv.fs_close(fd)
+    if tail == nil then
+      return nil, tostring(tail_err or ("Unable to read file: " .. path))
+    end
+    return head .. tail, nil, stat.size
+  end
   local data, read_err = uv.fs_read(fd, stat.size, 0)
   uv.fs_close(fd)
   if data == nil then
     return nil, tostring(read_err or ("Unable to read file: " .. path))
   end
-  return data, nil
+  return data, nil, stat.size
 end
 
-local function from_hex_file(path, label, text, config)
-  local dump = hex.dump(text or "", config_mod.section(config, "ui", "hex"))
+local function from_hex_file(path, label, text, config, total_bytes)
+  local hex_opts = config_mod.section(config, "ui", "hex")
+  if total_bytes then
+    hex_opts = vim.tbl_extend("force", {}, hex_opts, { total_bytes = total_bytes })
+  end
+  local dump = hex.dump(text or "", hex_opts)
   return {
     path = path,
     label = label or path,
@@ -76,14 +97,14 @@ end
 -- encoding: the 'fileencoding' the text is stored in; it is converted to
 -- UTF-8 like nvim does when it reads the file into a buffer.
 function M.from_file(path, label, config, encoding)
-  local raw, raw_err = read_file_raw(path)
+  local hex_config = config_mod.section(config, "ui", "hex")
+  local raw, raw_err, total_bytes = read_file_raw(path, hex.binary_read_limit(hex_config))
   if not raw then
     return nil, raw_err
   end
-  local hex_config = config_mod.section(config, "ui", "hex")
   if hex.is_binary(raw) then
     if hex_config.enabled ~= false then
-      return from_hex_file(path, label, raw, config)
+      return from_hex_file(path, label, raw, config, total_bytes)
     end
     return {
       path = path,

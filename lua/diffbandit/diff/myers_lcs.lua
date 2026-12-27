@@ -14,16 +14,18 @@
 local M = {}
 
 -- IntelliJ throws FilesTooBigForDiffException past this edit-distance budget
--- and falls back to patience diff. We fall back to an unbounded Myers run
--- instead: same matching family, and the budget (>= 20000 edits) is only
--- exceeded by pathological inputs.
+-- and falls back to patience diff. Past this budget we stop instead of
+-- running Myers unbounded (which hangs O(N*D) on pathological inputs):
+-- callers that pass `abort_on_too_big = true` (word diff) receive an error
+-- so they can skip intra-block word alignment, while line-level callers keep
+-- the trimmed middle as a single changed range.
 local DELTA_THRESHOLD_SIZE = 20000
 
 local TOO_BIG = {} -- sentinel error value
 
 -- MyersLCS. `first`/`second` are 0-based int arrays (tables with [0]),
 -- changes1/changes2 are 0-based boolean sets; true = changed.
-local function myers_lcs(first, second, count1, count2, changes1, changes2)
+local function myers_lcs(first, second, count1, count2, changes1, changes2, opts)
   for i = 0, count1 - 1 do
     changes1[i] = true
   end
@@ -191,19 +193,25 @@ local function myers_lcs(first, second, count1, count2, changes1, changes2)
   end
 
   local threshold = math.max(20000 + 10 * math.floor(math.sqrt(total)), DELTA_THRESHOLD_SIZE)
+  if opts and opts.max_edit_distance and opts.max_edit_distance > 0 then
+    threshold = math.min(threshold, opts.max_edit_distance)
+  end
   local ok, err = pcall(execute, 0, count1, 0, count2, math.min(threshold, total), true)
   if not ok then
     if err ~= TOO_BIG then
       error(err, 0)
     end
-    -- Over budget: rerun unbounded (IntelliJ falls back to patience here).
+    if opts and opts.abort_on_too_big then
+      error(TOO_BIG, 0)
+    end
+    -- Over budget: mark the non-common middle changed rather than rerunning
+    -- Myers unbounded (prevents O(N*D) UI freezes on huge divergent inputs).
     for i = 0, count1 - 1 do
       changes1[i] = true
     end
     for i = 0, count2 - 1 do
       changes2[i] = true
     end
-    execute(0, count1, 0, count2, total, false)
   end
 end
 
@@ -322,7 +330,7 @@ end
 
 -- Diff two 1-based Lua arrays of strings. Returns 0-based half-open change
 -- ranges, matching IntelliJ's Diff.buildChanges output exactly.
-function M.diff(items1, items2)
+function M.diff(items1, items2, opts)
   local n1, n2 = #items1, #items2
 
   local start_shift = 0
@@ -374,7 +382,7 @@ function M.diff(items1, items2)
   end
 
   local dchanges1, dchanges2 = {}, {}
-  myers_lcs(side1.items, side2.items, side1.size, side2.size, dchanges1, dchanges2)
+  myers_lcs(side1.items, side2.items, side1.size, side2.size, dchanges1, dchanges2, opts)
 
   local changes1, changes2 = reindex(side1, side2, dchanges1, dchanges2)
   return collect_changes(changes1, changes2, t1, t2, start_shift)
