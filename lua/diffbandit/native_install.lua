@@ -2,7 +2,7 @@
 --
 -- Downloads the compact platform-specific `libdiffbandit_ffi-<version>-<target>`
 -- archive from GitHub Releases (CoreyKaylor/diffbandit), verifies its SHA-256
--- checksum against `SHA256SUMS.txt`, checks ABI v2 compatibility, and installs
+-- checksum against `SHA256SUMS.txt`, checks ABI v2..v3 compatibility, and installs
 -- it into `<plugin_root>/lib/` (falling back to `stdpath("data")/diffbandit/lib/`
 -- when the plugin directory is read-only).
 --
@@ -11,8 +11,9 @@
 local M = {}
 
 M.DEFAULT_REPO = "CoreyKaylor/diffbandit"
-M.DEFAULT_VERSION = "v0.1.0"
-M.ABI_VERSION = 2
+M.DEFAULT_VERSION = "v0.2.0"
+M.ABI_VERSION = 3
+M.MIN_ABI_VERSION = 2
 
 local uv = vim.uv or vim.loop
 
@@ -326,9 +327,10 @@ local function verify_library_abi(lib_path)
   local ok_abi, abi = pcall(function()
     return tonumber(lib.db_abi_version())
   end)
-  if not ok_abi or abi ~= M.ABI_VERSION then
+  if not ok_abi or not abi or abi < M.MIN_ABI_VERSION or abi > M.ABI_VERSION then
     return false, string.format(
-      "native library ABI mismatch: expected v%d, got %s",
+      "native library ABI mismatch: expected v%d..v%d, got %s",
+      M.MIN_ABI_VERSION,
       M.ABI_VERSION,
       tostring(abi)
     )
@@ -481,10 +483,10 @@ function M.install_from_source(opts)
   }, nil
 end
 
---- Download, verify (SHA-256 + ABI v2), and install prebuilt `libdiffbandit_ffi`.
+--- Download, verify (SHA-256 + ABI v2..v3), and install prebuilt `libdiffbandit_ffi`.
 ---
 --- `opts`:
----   version         string?  release tag (default `M.DEFAULT_VERSION`, e.g. `"v0.1.0"`)
+---   version         string?  release tag (default `M.DEFAULT_VERSION`, e.g. `"v0.2.0"`)
 ---   repo            string?  GitHub repo `"owner/name"` (default `"CoreyKaylor/diffbandit"`)
 ---   base_url        string?  override download base URL (useful for mirrors/tests)
 ---   dest_dir        string?  destination directory (default `<plugin_root>/lib` or `stdpath("data")/diffbandit/lib`)
@@ -492,7 +494,7 @@ end
 ---   from_source     boolean? build from local/sibling `diffbandit` repo via `cargo`
 ---   source_dir      string?  path to local `diffbandit` repo when `from_source = true`
 ---   verify_checksum boolean? verify against `SHA256SUMS.txt` (default `true`)
----   verify_abi      boolean? load and check `db_abi_version() == 2` before installing (default `true`)
+---   verify_abi      boolean? load and check `db_abi_version()` in `v2..v3` before installing (default `true`)
 ---   download_fn     function? custom `function(url, dest_path) -> ok, err` (for tests)
 ---
 --- Returns `result_table, nil` on success or `nil, err_message` on failure.

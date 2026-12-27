@@ -177,6 +177,6 @@ do
 
   local st = native.status()
   assert(st.backend == "rust" or st.backend == "lua", "status backend is rust or lua")
-  assert_eq(st.abi_version, 2, "status reports ABI v2")
+  assert_eq(st.abi_version, 3, "status reports ABI v3")
   assert_eq(st.default_version, installer.DEFAULT_VERSION, "status reports pinned default version")
 end
