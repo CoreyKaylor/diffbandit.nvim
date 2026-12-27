@@ -480,11 +480,11 @@ force Git in a colocated repo. Revisions accept any jj revset.
 |---|---|
 | unstaged view (default) | `@-` → `@` (what `jj diff` shows) |
 | staged view (`--cached`) | `@--` → `@-` |
-| all view | `@--` → `@`, with stage indicators |
+| all view | `@--` → `@` when a staging change exists (or `@-` → `@` otherwise), with stage indicators |
 | stage hunk / file | move it from `@` into the staging change `@-` (`@`'s content is unchanged) |
 | unstage hunk / file | move it from `@-` back into `@` |
 | discard | restore the file in `@` from `@-` |
-| commit (`:w` in the panel) | describe the staging change and open a fresh one under `@`. With nothing staged, all of `@` is committed. Without a staging change, `jj commit` |
+| commit (`:w` in the panel) | describe the staging change `@-` (without leaving an empty commit under `@`). With nothing staged, all of `@` is committed. Without a staging change, `jj commit` |
 | amend | stage into and re-describe the commit `@-` |
 | conflicts | `jj resolve --list` entries open in the merge resolver; `:w` writes the working copy |
 | checkout | `jj new <rev>` (`e` in Log/Bookmarks runs `jj edit` and auto-opens 3-way merge on conflicts) |
@@ -494,12 +494,13 @@ force Git in a colocated repo. Revisions accept any jj revset.
 
 This is the jj "squash workflow". The staging change is an undescribed,
 mutable `@-`, and `@` is your scratch space. If `@-` is a described commit (for
-example right after `jj commit`), your first stage from the unstaged view
-creates an empty staging change under `@` (`jj new --insert-before @`), so an
-existing commit is never changed by accident. To change that commit, turn on
-amend: it abandons an empty staging change left by the last commit, stages
-straight into `@-`, and `:w` rewrites its description. `jj.default_mode = "all"`
-opens the all view instead.
+example right after `jj commit` or a previous DiffBandit commit), your first
+stage creates an empty staging change under `@` (`jj new --insert-before @`),
+so an existing commit is never changed by accident, and committing describes it
+in place without leaving a trailing empty commit. To change an existing commit,
+turn on amend: it abandons any empty staging change under `@`, stages straight
+into `@-`, and `:w` rewrites its description. `jj.default_mode = "all"` opens
+the all view instead.
 
 To use diffbandit as jj's merge and diff editor (`jj resolve`, `jj split`,
 `jj squash -i`, `jj commit -i`), add this to `~/.config/jj/config.toml`:

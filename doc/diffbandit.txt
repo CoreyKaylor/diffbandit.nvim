@@ -1163,25 +1163,28 @@ The jj "squash workflow" maps onto staging:
 
   unstaged view (default)   @-  -> @   (what `jj diff` shows)
   staged view (--cached)    @-- -> @-
-  all view                  @-- -> @   (with stage indicators)
+  all view                  @-- -> @ when a staging change exists (or @- -> @
+                            otherwise), with stage indicators
   stage hunk/file           moves it from @ into the staging change @-
                             (@ keeps its content)
   unstage hunk/file         moves it from @- back into @
   discard                   restores the file in @ from @-
-  commit (:w)               describes the staging change and opens a fresh
-                            one under @; with nothing staged, all of @ is
-                            committed; without a staging change, `jj commit`
+  commit (:w)               describes the staging change @- (without leaving
+                            an empty commit under @); with nothing staged, all
+                            of @ is committed; without a staging change,
+                            `jj commit`
   amend                     stages into and re-describes the commit @-
   conflicts                 `jj resolve --list` entries open the merge
                             resolver; :w writes the working copy
   checkout                  `jj new <rev>`
 
 The staging change is an undescribed, mutable @-. When @- is a described
-commit, the first stage from the unstaged view creates an empty staging
-change under @ (`jj new --insert-before @`), so an existing commit is never
-changed by accident. Amend changes that commit instead: it abandons an empty
-staging change left by the last commit, stages straight into @-, and :w
-rewrites its description. `jj.default_mode = "all"` opens the all view.
+commit, the first stage creates an empty staging change under @
+(`jj new --insert-before @`), so an existing commit is never changed by
+accident, and committing describes it in place without leaving a trailing
+empty commit. Amend changes an existing commit instead: it abandons any empty
+staging change under @, stages straight into @-, and :w rewrites its
+description. `jj.default_mode = "all"` opens the all view.
 
 Merge and diff editor for `jj resolve`, `jj split`, `jj squash -i`:
 >toml

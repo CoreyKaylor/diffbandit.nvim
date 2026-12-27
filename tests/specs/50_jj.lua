@@ -213,8 +213,8 @@ else
     assert_eq(read_file(repo .. "/gone.txt")[1], "gone", "Discarded deletion is back on disk")
   end
 
-  -- Commit with a staging change: describe it and open a fresh one; with
-  -- nothing staged, all of @ is committed through it.
+  -- Commit with a staging change: describe @- without leaving an empty
+  -- intermediate commit under @; with nothing staged, all of @ is committed.
   do
     assert(vcs.write_index(repo, "f.txt", "one\nTWO\nthree\nfour\nfive\n"))
     assert_eq(vcs.last_commit_message(repo), nil, "An undescribed staging change has no amend message")
@@ -223,12 +223,11 @@ else
     local ok, err = vcs.commit(repo, "add TWO")
     assert_eq(err, nil, "jj commit should not error")
     assert_eq(ok, true, "jj commit should succeed")
-    local log = assert(vcs.log(repo, { rev = "::@", max_count = 4 }))
+    local log = assert(vcs.log(repo, { rev = "::@", max_count = 3 }))
     assert_eq(log[1].working_copy, true, "@ is still the working copy")
-    assert_eq(log[2].subject, "(no description set)", "A fresh empty staging change sits under @")
-    assert_eq(log[2].empty, true, "The staging change is empty")
-    assert_eq(log[3].subject, "add TWO", "The staged commit got the message")
-    assert_eq(log[4].subject, "base", "The base commit is untouched")
+    assert_eq(log[1].empty, false, "@ still holds the unstaged changes")
+    assert_eq(log[2].subject, "add TWO", "The staged commit sits directly under @ with no empty commit between them")
+    assert_eq(log[3].subject, "base", "The base commit is untouched")
     assert_eq(show(repo, "@-", "f.txt"), "one\nTWO\nthree\nfour\nfive\n", "Only the staged hunk was committed")
     assert_eq(show(repo, "@", "f.txt"), "one\nTWO\nthree\nfour\nFIVE\n", "Commit keeps @")
     assert_eq(vcs.has_any_staged_changes(repo), false, "Nothing is staged after the commit")
@@ -236,16 +235,100 @@ else
     ok, err = vcs.commit(repo, "everything else")
     assert_eq(err, nil, "Committing with nothing staged commits all of @")
     log = assert(vcs.log(repo, { rev = "::@", max_count = 3 }))
-    assert_eq(log[2].empty, true, "A fresh staging change again")
-    assert_eq(log[3].subject, "everything else", "The rest of @ went into the commit")
-    assert_eq(show(repo, "@--", "f.txt"), "one\nTWO\nthree\nfour\nFIVE\n", "It holds @'s content")
+    assert_eq(log[1].working_copy, true, "@ is still the working copy")
+    assert_eq(log[1].empty, true, "@ is empty after committing all remaining changes")
+    assert_eq(log[2].subject, "everything else", "The rest of @ went directly under @ with no empty intermediate commit")
+    assert_eq(log[3].subject, "add TWO", "The previous commit is @--")
+    assert_eq(show(repo, "@-", "f.txt"), "one\nTWO\nthree\nfour\nFIVE\n", "It holds @'s content")
     _, err = vcs.commit(repo, "empty")
     assert_eq(err, "nothing to commit", "An empty working copy has nothing to commit")
   end
 
-  -- A described @- is the previous commit: it is never staged into by
-  -- accident. Staging from the unstaged view starts a staging change; other
-  -- views refuse; amend opts in.
+  -- Partial commit with two changed files (issue #65): staging one file and
+  -- committing with a description leaves @ directly above the new commit with
+  -- no empty commit in between, in both unstaged and all views.
+  do
+    local prepo = make_jj_repo()
+    write(prepo, "a.txt", { "a1" })
+    write(prepo, "b.txt", { "b1" })
+    jj_run({ "commit", "-m", "base" }, prepo)
+    write(prepo, "a.txt", { "a2" })
+    write(prepo, "b.txt", { "b2" })
+
+    local ok, err = vcs.stage_file(prepo, { path = "a.txt" }, { mode = "unstaged" })
+    assert_eq(err, nil, "Staging a.txt should not error")
+    assert_eq(ok, true, "Staging a.txt should succeed")
+    ok, err = vcs.commit(prepo, "commit a")
+    assert_eq(err, nil, "Committing staged a.txt should not error")
+    assert_eq(ok, true, "Committing staged a.txt should succeed")
+
+    local log = assert(vcs.log(prepo, { rev = "::@", max_count = 3 }))
+    assert_eq(log[1].working_copy, true, "@ is the working copy")
+    assert_eq(log[1].empty, false, "@ holds the unstaged file b.txt")
+    assert_eq(log[2].subject, "commit a", "@-'s description is the newly created commit (no empty commit between @ and it)")
+    assert_eq(log[2].empty, false, "The newly created commit is non-empty")
+    assert_eq(log[3].subject, "base", "base is directly under the new commit")
+    assert_eq(show(prepo, "@-", "a.txt"), "a2\n", "Staged a.txt is in the new commit")
+    assert_eq(show(prepo, "@-", "b.txt"), "b1\n", "Unstaged b.txt is not in the new commit")
+    assert_eq(show(prepo, "@", "b.txt"), "b2\n", "Unstaged b.txt remains in @")
+
+    -- Mode "all" on a described @- shows only @'s uncommitted changes,
+    -- stages on demand without modifying @-, and refreshes cleanly after commit.
+    local all_q = assert((vcs.queue({ root = prepo, mode = "all" }, config.git)))
+    assert_eq(#all_q.entries, 1, "all view with described @- lists only uncommitted b.txt")
+    assert_eq(all_q.entries[1].path, "b.txt", "all view does not include already-committed a.txt")
+    assert_eq(vcs.file_stage_states(prepo, all_q.entries, all_q.opts)[1], "unstaged", "b.txt is unstaged")
+    ok, err = vcs.stage_file(prepo, { path = "b.txt" }, all_q.opts)
+    assert_eq(err, nil, "Staging from default all view starts a staging change")
+    assert_eq(ok, true, "Staging b.txt from all view succeeds")
+    local after_stage_q = assert((vcs.queue(vim.tbl_extend("force", {}, all_q.opts), config.git)))
+    assert_eq(#after_stage_q.entries, 1, "all view keeps staged b.txt visible")
+    assert_eq(vcs.file_stage_states(prepo, after_stage_q.entries, after_stage_q.opts)[1], "staged", "b.txt shows as staged")
+    ok, err = vcs.commit(prepo, "commit b")
+    assert_eq(err, nil, "Committing b.txt from all view succeeds")
+    assert_eq(ok, true, "Committing b.txt returns true")
+    log = assert(vcs.log(prepo, { rev = "::@", max_count = 4 }))
+    assert_eq(log[1].empty, true, "@ is empty after committing all changes")
+    assert_eq(log[2].subject, "commit b", "commit b sits directly under @")
+    assert_eq(log[3].subject, "commit a", "commit a sits directly under commit b")
+    assert_eq(log[4].subject, "base", "base sits under commit a")
+    local _, no_changes_err = vcs.queue(vim.tbl_extend("force", {}, after_stage_q.opts), config.git)
+    assert_eq(vcs.is_no_changes(no_changes_err), true, "all view refreshes to no changes after committing everything")
+
+    -- End-to-end commit panel workflow for issue #65: modify two files, stage
+    -- one via panel.toggle_stage, write a description and commit via panel.commit.
+    write(prepo, "a.txt", { "a3" })
+    write(prepo, "b.txt", { "b3" })
+    local diffbandit = require("diffbandit")
+    local panel_mod = require("diffbandit.panel")
+    local pending = require("diffbandit.util.pending")
+    local panel = assert((diffbandit.commit_panel({ root = prepo })))
+    panel_mod.move(panel, 1)
+    panel_mod.toggle_stage(panel)
+    vim.wait(5000, function()
+      return pending.idle()
+    end)
+    vim.api.nvim_buf_set_lines(panel.panel.commit_buf, 2, -1, false, { "A description created with diffbandit" })
+    local panel_ok, panel_err = panel_mod.commit(panel)
+    assert_eq(panel_err, nil, "Panel commit should succeed")
+    assert_eq(panel_ok, true, "Panel commit returns true")
+    panel:close()
+
+    log = assert(vcs.log(prepo, { rev = "::@", max_count = 3 }))
+    assert_eq(log[1].working_copy, true, "@ is still the working copy after panel commit")
+    assert_eq(log[1].empty, false, "@ holds the unstaged file b.txt")
+    assert_eq(log[2].subject, "A description created with diffbandit",
+      "Panel commit places the described commit directly under @ with no empty commit between them")
+    assert_eq(log[2].empty, false, "The described commit is non-empty")
+    assert_eq(log[3].subject, "commit b", "Previous commit sits directly underneath")
+    assert_eq(show(prepo, "@-", "a.txt"), "a3\n", "Staged a.txt is in the panel-created commit")
+    assert_eq(show(prepo, "@-", "b.txt"), "b2\n", "Unstaged b.txt is excluded from the panel-created commit")
+    assert_eq(show(prepo, "@", "b.txt"), "b3\n", "Unstaged b.txt remains in @")
+  end
+
+  -- A described @- is the previous commit: it is never modified by
+  -- accident. Unstaging or staging with an explicit base refuses without
+  -- amend; staging from unstaged/all starts a staging change; amend opts in.
   do
     local drepo = make_jj_repo()
     write(drepo, "d.txt", { "1", "2", "3", "4", "5" })
@@ -255,14 +338,20 @@ else
     assert_eq(vcs.file_stage_states(drepo, entries, {})[1], "unstaged",
       "A described @- does not show its files as staged")
 
-    local queue = assert((vcs.queue({ root = drepo, mode = "all" }, config.git)))
-    local session = make_action_session(queue)
-    local ok, err = actions_mod.stage(session)
-    assert_eq(ok, false, "The all view refuses to stage into a described @-")
+    local staged_queue = assert((vcs.queue({ root = drepo, mode = "staged" }, config.git)))
+    local staged_session = make_action_session(staged_queue)
+    local ok, err = actions_mod.unstage(staged_session)
+    assert_eq(ok, false, "Unstaging from a described @- is refused without amend")
     assert_eq(err:find("turn on amend", 1, true) ~= nil, true, "The refusal explains amend")
 
-    queue = assert((vcs.queue({ root = drepo, mode = "unstaged" }, config.git)))
-    session = make_action_session(queue)
+    local explicit_queue = assert((vcs.queue({ root = drepo, mode = "all", base = "root()" }, config.git)))
+    local explicit_session = make_action_session(explicit_queue)
+    ok, err = actions_mod.stage(explicit_session)
+    assert_eq(ok, false, "An explicit-base all view refuses to stage into a described @-")
+    assert_eq(err:find("turn on amend", 1, true) ~= nil, true, "The refusal explains amend")
+
+    local queue = assert((vcs.queue({ root = drepo, mode = "unstaged" }, config.git)))
+    local session = make_action_session(queue)
     ok, err = actions_mod.stage(session)
     assert_eq(err, nil, "Staging from the unstaged view starts a staging change")
     local log = assert(vcs.log(drepo, { rev = "::@", max_count = 3 }))
@@ -273,12 +362,23 @@ else
     ok, err = vcs.commit(drepo, "second")
     assert_eq(err, nil, "Commit the staging change")
 
-    -- After the commit @- is an empty staging change over "second"; turning
-    -- amend on abandons it so "second" is @- again. @ still holds FIVE.
+    -- After the commit @- is "second" directly (no empty staging change);
+    -- turning amend on edits "second" in place. @ still holds FIVE.
     assert_eq(vcs.amend_base(drepo), "@--", "Amend diffs @- against @--")
     log = assert(vcs.log(drepo, { rev = "@-", max_count = 1 }))
-    assert_eq(log[1].subject, "second", "The empty staging change was abandoned for amend")
+    assert_eq(log[1].subject, "second", "@- is directly the commit just made")
     assert_eq(vcs.last_commit_message(drepo), "second", "Amend starts from @-'s description")
+    local amend_q = assert((vcs.queue({
+      root = drepo,
+      mode = "all",
+      base = "@--",
+      stage_base = "@--",
+      amend_mode = true,
+    }, config.git)))
+    local amend_session = make_action_session(amend_q)
+    local amend_states = actions_mod.staged_chunk_states(amend_session)
+    assert_eq(amend_states[1], true, "Amend mode marks the hunk already in @- as staged")
+    assert_eq(amend_states[2] == true, false, "Amend mode leaves the unstaged @ hunk unmarked")
     ok, err = vcs.stage_file(drepo, { path = "d.txt" }, { mode = "all", amend_mode = true })
     assert_eq(err, nil, "Amend mode stages straight into the described @-")
     assert_eq(show(drepo, "@-", "d.txt"), "1\nTWO\n3\n4\nFIVE\n", "Amend staging rewrote @-")
@@ -286,6 +386,13 @@ else
     assert_eq(err, nil, "Amend commit")
     log = assert(vcs.log(drepo, { rev = "@-", max_count = 1 }))
     assert_eq(log[1].subject, "second, amended", "Amend commit rewrote @-'s description")
+
+    -- If an empty staging change already sits under @ (e.g. created manually),
+    -- turning amend on still abandons it so the described commit becomes @-.
+    jj_run({ "new", "--insert-before", "@", "--no-edit" }, drepo)
+    assert_eq(vcs.amend_base(drepo), "@--", "Amend abandons a pre-existing empty staging change")
+    log = assert(vcs.log(drepo, { rev = "@-", max_count = 1 }))
+    assert_eq(log[1].subject, "second, amended", "The pre-existing empty staging change was abandoned for amend")
 
     write(drepo, "d.txt", { "six" })
     ok, err = vcs.commit(drepo, "third")
@@ -300,8 +407,7 @@ else
     assert_eq(vcs.is_revision(repo, "@-"), true, "@- is a revision")
     assert_eq(vcs.is_revision(repo, "f.txt"), false, "A path is not a revision")
     assert_eq(vcs.is_revision(repo, "all()"), false, "A multi-commit revset is not a single revision")
-    -- @- is the empty staging change left by the last commit.
-    local queue = assert((vcs.commit_queue(repo, "@--", {}, config.git)))
+    local queue = assert((vcs.commit_queue(repo, "@-", {}, config.git)))
     assert_eq(queue.opts.read_only, true, "Commit review is read-only")
     assert_eq(queue.opts.review.kind, "commit", "Commit review kind")
     local paths = vim.tbl_map(function(entry)
@@ -320,7 +426,7 @@ else
     end
     assert_eq(fresh and fresh.right.text, "fresh\n", "A review of @ sees unsnapshotted files")
     os.remove(repo .. "/fresh.txt")
-    local compare = assert((vcs.compare_queue(repo, "root()", "@--", { direct = true }, config.git)))
+    local compare = assert((vcs.compare_queue(repo, "root()", "@-", { direct = true }, config.git)))
     assert_eq(compare.opts.review.kind, "compare", "Compare review kind")
     local loaded = assert((compare.load(1)))
     assert_eq(loaded.left.git_target, "absent", "root() has no files")
@@ -338,7 +444,7 @@ else
         pcall(panel.close, panel)
       end
     end
-    session = assert((launcher.launch({ "show", "@--" }, { cwd = repo })))
+    session = assert((launcher.launch({ "show", "@-" }, { cwd = repo })))
     assert_eq(session.file_queue.opts.review.kind, "commit", "show <rev> opens a jj commit review")
     session:close()
   end

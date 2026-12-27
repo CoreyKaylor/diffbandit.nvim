@@ -885,7 +885,7 @@ local function execute_file_action(session, row, action, opts)
   local entry = row.entry
   local ok, err
   if action.action == "stage" then
-    ok, err = git.stage_file(queue.root, entry)
+    ok, err = git.stage_file(queue.root, entry, queue.opts or {})
   elseif action.action == "unstage" then
     ok, err = git.unstage_file(queue.root, entry, queue.opts or {})
   elseif action.action == "discard_worktree" then

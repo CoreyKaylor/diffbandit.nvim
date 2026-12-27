@@ -88,11 +88,13 @@ local function trim(value)
   return value and vim.trim(value) or ""
 end
 
--- jj aliases for git's "HEAD": the stage base (@--) is what git's HEAD is to
--- the index.
-local function rev_of(ref)
+local stage_target
+
+-- jj aliases for git's "HEAD": when @- is a staging change, @-- is what
+-- git's HEAD is to the index; otherwise @- itself is the last commit.
+local function rev_of(root, ref)
   if ref == nil or ref == "" or ref == "HEAD" then
-    return M.STAGE_BASE
+    return stage_target(root) == "staging" and M.STAGE_BASE or M.STAGE_REV
   end
   return ref
 end
@@ -185,7 +187,7 @@ end
 -- trunk()), anything with ":" (which would split a blob spec) becomes its
 -- commit id.
 local function spec_rev(root, rev)
-  rev = rev_of(rev)
+  rev = rev_of(root, rev)
   if not rev:find(":", 1, true) then
     return rev, nil
   end
@@ -228,7 +230,7 @@ local function read_blob(root, spec)
   if not rev then
     return nil, "invalid blob spec: " .. spec
   end
-  return read_rev_file(root, rev_of(rev), path)
+  return read_rev_file(root, rev_of(root, rev), path)
 end
 
 function M.read_index(root, path)
@@ -247,7 +249,7 @@ function M.read_blobs(root, specs)
 end
 
 function M.read_head(root, path, base)
-  return read_rev_file(root, rev_of(base), path)
+  return read_rev_file(root, rev_of(root, base), path)
 end
 
 function M.read_worktree(root, path, use_buffer)
@@ -504,10 +506,20 @@ local function resolve_range(root, opts)
     from, err = single_parent(root, M.STAGE_REV)
     to = M.STAGE_REV
   elseif mode == "all" then
-    if opts.base and opts.base ~= "" and opts.base ~= "HEAD" then
+    local explicit_base = opts.amend_mode
+      or (not opts.jj_auto_base and opts.base and opts.base ~= "" and opts.base ~= "HEAD")
+    if explicit_base then
       from = user_rev(opts.base)
+      opts.jj_auto_base = false
+      opts.jj_explicit_base = not opts.amend_mode
     else
-      from, err = single_parent(root, M.STAGE_REV)
+      opts.jj_auto_base = true
+      opts.jj_explicit_base = false
+      if stage_target(root) == "staging" then
+        from, err = single_parent(root, M.STAGE_REV)
+      else
+        from = M.STAGE_REV
+      end
     end
     to = "@"
   elseif mode == "rev" then
@@ -726,7 +738,12 @@ function M.log(root, opts)
     args[#args + 1] = tostring(opts.max_count)
   end
   append_filesets(args, root, opts.pathspecs or {})
-  local output, err = jj_output(root, args)
+  local output, err
+  if opts.read_only then
+    output, err = jj_read(root, args)
+  else
+    output, err = jj_output(root, args)
+  end
   if not output then
     return nil, err
   end
@@ -1009,8 +1026,8 @@ end
 --   "commit"    a described, mutable commit: only amend mode changes it
 --   "immutable" never written
 --   nil         @ has no single parent
-local function stage_target(root)
-  local commits = M.log(root, { rev = M.STAGE_REV, max_count = 2 }) or {}
+stage_target = function(root)
+  local commits = M.log(root, { rev = M.STAGE_REV, max_count = 2, read_only = true }) or {}
   if #commits ~= 1 then
     return nil, nil
   end
@@ -1026,11 +1043,11 @@ end
 
 local NO_PARENT = "the working copy has no single parent to stage into"
 local NEEDS_STAGING = "@- is a described commit: turn on amend to change it, "
-  .. "or stage from the unstaged view to start a staging change"
+  .. "or stage from the unstaged or all view to start a staging change"
 
 -- Gate for stage/unstage (session hunk actions and panel file actions).
--- Staging from the unstaged view creates the staging change on demand:
--- it has @-'s tree, so the open diff stays valid.
+-- Staging from the unstaged view or default all view creates the staging
+-- change on demand: it has @-'s tree, so the open diff stays valid.
 function M.prepare_stage(root, opts, action)
   opts = opts or {}
   local role = stage_target(root)
@@ -1040,7 +1057,10 @@ function M.prepare_stage(root, opts, action)
   if role == nil then
     return false, NO_PARENT
   end
-  if action == "unstage" or (opts.mode or "unstaged") ~= "unstaged" then
+  local mode = opts.mode or "unstaged"
+  local can_start_staging = action ~= "unstage"
+    and (mode == "unstaged" or (mode == "all" and not opts.jj_explicit_base))
+  if not can_start_staging then
     if role == "immutable" then
       return false, "@- is immutable; create a staging change first (jj new --insert-before @ --no-edit)"
     end
@@ -1088,7 +1108,11 @@ function M.write_index(root, path, value)
 end
 
 function M.has_staged_changes(root, path, base)
-  local args = { "diff", "--from", rev_of(base), "--to", M.STAGE_REV, "--name-only" }
+  local from = rev_of(root, base)
+  if from == M.STAGE_REV then
+    return false, nil
+  end
+  local args = { "diff", "--from", from, "--to", M.STAGE_REV, "--name-only" }
   if path then
     append_filesets(args, root, { path })
   end
@@ -1280,8 +1304,9 @@ end
 
 -- Commit, by @-'s role:
 --   amend            describe @- (its content was edited by staging)
---   staging change   describe it and open a fresh staging change above it;
---                    with nothing staged, all of @ goes in first
+--   staging change   describe @- (the next stage creates a fresh staging
+--                    change on demand); with nothing staged, all of @ goes
+--                    in first
 --   anything else    `jj commit` (describe @, start a new @)
 function M.commit(root, message, opts)
   opts = opts or {}
@@ -1313,11 +1338,7 @@ function M.commit(root, message, opts)
       end
     end
     local _, describe_err = jj_output(root, { "describe", "-r", M.STAGE_REV, "-m", message })
-    if describe_err then
-      return false, describe_err
-    end
-    local _, new_err = jj_output(root, { "new", "--insert-after", M.STAGE_REV, "--no-edit" })
-    return new_err == nil, new_err
+    return describe_err == nil, describe_err
   end
   if not has_working_copy_changes(root) then
     return false, "nothing to commit"

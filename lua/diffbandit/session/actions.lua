@@ -1143,7 +1143,7 @@ function M.staged_chunk_states(session)
     if blobs.head == blobs.index then
       return states
     end
-  elseif has_staged == nil and not git_mod.has_staged_changes(ctx.root, ctx.path) then
+  elseif has_staged == nil and not git_mod.has_staged_changes(ctx.root, ctx.path, ctx.opts.stage_base) then
     return states
   end
 
