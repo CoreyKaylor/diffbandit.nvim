@@ -2636,6 +2636,200 @@ function M.project_for_toplines(paths, left_topline, right_topline, left_height,
 end
 
 
+--- Build a pure semantic cell-connector grid (`left_wedge`, `right_wedge`,
+--- `core_grid`) for a static `1..total_rows` diff section (no Neovim windows).
+--- Each cell stores `{ glyph, fg_kind, bg_kind }` where kinds are `"add"`,
+--- `"delete"`, `"change"`, or `nil` so callers only map kinds to colors.
+function M.build_cell_grid(paths, left_meta, right_meta, left_n, right_n, total_rows, opts)
+  opts = opts or {}
+  local min_core = opts.min_core or 3
+  local max_core = math.max(min_core, opts.max_core or min_core)
+  local embedded_add_origin_left = opts.embedded_add_origin_left or {}
+
+  local route_paths = M.project_for_toplines(paths, 1, 1, total_rows, total_rows)
+  local base_layout = {
+    viewport_topline = 1,
+    viewport_height = total_rows,
+    max_route_backtrack_steps = opts.max_route_backtrack_steps or 400,
+  }
+  local core_w, route_plan = M.required_connector_core_width_for_paths(
+    route_paths,
+    min_core,
+    max_core,
+    base_layout
+  )
+  core_w = math.max(min_core, math.min(max_core, core_w or min_core))
+  if not route_plan then
+    base_layout.connector_core_width = core_w
+    route_plan = M.plan_routes(route_paths, base_layout)
+  end
+  M.apply_plan_path_state(route_paths, route_plan)
+
+  local underline_data = M.compute_underlines(
+    route_paths,
+    M.compute_active_bars(route_paths),
+    {
+      left_number_width = 0,
+      connector_core_width = core_w,
+      rail_spacing = 1,
+      sidecar_numbers = true,
+    }
+  )
+
+  local function seg_kind(kind_or_hl)
+    if not kind_or_hl then
+      return "change"
+    end
+    if kind_or_hl == "add" or kind_or_hl:find("Add", 1, true) then
+      return "add"
+    elseif kind_or_hl == "delete" or kind_or_hl:find("Delete", 1, true) then
+      return "delete"
+    end
+    return "change"
+  end
+
+  local solid_rows = {}
+  local add_origin_transition = {}
+  local del_origin_transition = {}
+  for _, p in ipairs(route_paths) do
+    if p.kind == "change" and p.viewport_solid_start and p.viewport_solid_end then
+      for r = math.max(1, p.viewport_solid_start), math.min(total_rows, p.viewport_solid_end) do
+        solid_rows[r] = true
+      end
+    elseif p.kind == "add" and not p.embedded_in_change and not p.hide_triangle and not p.overflow_hidden then
+      local tri = p.triangle_display_row or p.display_start_row
+      if p.origin_display_row and tri and (tri == p.origin_display_row or tri == p.origin_display_row + 1) then
+        add_origin_transition[p.origin_display_row] = true
+      end
+    elseif p.kind == "delete" and not p.embedded_in_change and not p.hide_triangle and not p.overflow_hidden then
+      local tri = p.triangle_display_row or p.display_start_row
+      if p.origin_display_row and tri and (tri == p.origin_display_row or tri == p.origin_display_row + 1) then
+        del_origin_transition[p.origin_display_row] = true
+      end
+    end
+  end
+
+  local delete_origin_right = underline_data.delete_origin_right_lines or {}
+  local left_wedge, right_wedge, core_grid = {}, {}, {}
+  for r = 1, total_rows do
+    local sbg = solid_rows[r] and "change" or nil
+    left_wedge[r] = { glyph = " ", fg_kind = nil, bg_kind = sbg }
+    right_wedge[r] = { glyph = " ", fg_kind = nil, bg_kind = sbg }
+    local row_cells = {}
+    for c = 1, core_w do
+      row_cells[c] = { glyph = " ", fg_kind = nil, bg_kind = sbg }
+    end
+    core_grid[r] = row_cells
+  end
+
+  for r = 1, left_n do
+    local meta = left_meta[r]
+    if meta and meta.origin == "add" and not embedded_add_origin_left[r] then
+      left_wedge[r].glyph = "▁"
+      left_wedge[r].fg_kind = "add_stroke"
+      if add_origin_transition[r] and r <= total_rows then
+        right_wedge[r].glyph = "▁"
+        right_wedge[r].fg_kind = "add_stroke"
+      end
+    end
+  end
+  for r = 1, right_n do
+    local meta = right_meta[r]
+    if meta and meta.right_line and delete_origin_right[meta.right_line] then
+      right_wedge[r].glyph = "▁"
+      right_wedge[r].fg_kind = "delete_stroke"
+      if del_origin_transition[r] and r <= total_rows then
+        left_wedge[r].glyph = "▁"
+        left_wedge[r].fg_kind = "delete_stroke"
+      end
+    end
+  end
+
+  local function set_change_wedge(side, row, glyph)
+    if not row or row < 1 or row > total_rows then
+      return
+    end
+    local target = side == "left" and left_wedge[row] or right_wedge[row]
+    target.glyph = glyph
+    target.fg_kind = "change_wedge"
+    target.bg_kind = nil
+  end
+
+  for _, p in ipairs(route_paths) do
+    if p.kind == "change" then
+      for _, edge in ipairs(p.viewport_change_edges or {}) do
+        set_change_wedge(edge.side, edge.row, edge.glyph)
+      end
+      for _, link in ipairs(p.viewport_change_links or {}) do
+        if not link.overflow_hidden then
+          if link.from_visible then
+            set_change_wedge(link.from_side, link.from_row, link.from_glyph)
+          end
+          if link.to_visible then
+            set_change_wedge(link.to_side, link.to_row, link.to_glyph)
+          end
+        end
+      end
+    end
+  end
+
+  for _, p in ipairs(route_paths) do
+    if (p.kind == "add" or p.kind == "delete") and not p.embedded_in_change
+        and not p.overflow_hidden and not p.hide_triangle then
+      local glyph = p.triangle_glyph or (p.kind == "add" and "◥" or "◤")
+      local row = p.target_start_index
+      if row and row >= 1 and row <= total_rows then
+        local target = p.kind == "add" and right_wedge[row] or left_wedge[row]
+        target.glyph = glyph
+        target.fg_kind = p.kind .. "_wedge"
+        target.bg_kind = nil
+      end
+    end
+  end
+
+  for _, planned in ipairs(route_plan.routes or {}) do
+    for _, seg in ipairs(planned.segments or {}) do
+      if seg.type == "horizontal" and seg.row and seg.row >= 1 and seg.row <= total_rows then
+        local fk = seg_kind(seg.kind) .. "_stroke"
+        local c0 = math.max(0, seg.start_col or 0) + 1
+        local c1 = math.min(core_w - 1, seg.end_col or (core_w - 1)) + 1
+        for c = c0, c1 do
+          local cell = core_grid[seg.row][c]
+          if cell.glyph == " " then
+            cell.glyph = "▁"
+            cell.fg_kind = fk
+          end
+        end
+      end
+    end
+  end
+  for _, planned in ipairs(route_plan.routes or {}) do
+    for _, seg in ipairs(planned.segments or {}) do
+      if seg.type == "vertical" and seg.col ~= nil then
+        local c = seg.col + 1
+        if c >= 1 and c <= core_w then
+          local fk = seg_kind(seg.kind) .. "_stroke"
+          local r0 = math.max(1, seg.start_row or 1)
+          local r1 = math.min(total_rows, seg.end_row or total_rows)
+          for r = r0, r1 do
+            local cell = core_grid[r][c]
+            cell.glyph = "│"
+            cell.fg_kind = fk
+          end
+        end
+      end
+    end
+  end
+
+  return {
+    core_w = core_w,
+    left_wedge = left_wedge,
+    right_wedge = right_wedge,
+    core_grid = core_grid,
+    delete_origin_right = delete_origin_right,
+  }
+end
+
 -- Width pressure / plan stretch live in connector.width (shared with min/max).
 M.pressure_core_width = connector_width.pressure_core_width
 M.stretch_plan_to_core = connector_width.stretch_plan_to_core

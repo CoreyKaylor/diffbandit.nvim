@@ -60,6 +60,7 @@ local specs = {
   "65_workspaces.lua",
   "70_history_ops.lua",
   "75_pr_review.lua",
+  "80_pager.lua",
 }
 
 -- DIFFBANDIT_SPECS=20,45 runs only specs whose numeric prefix is listed

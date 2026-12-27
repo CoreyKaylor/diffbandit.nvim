@@ -97,6 +97,7 @@ diffbandit-image-diff	diffbandit.txt	/*diffbandit-image-diff*
 diffbandit-installation	diffbandit.txt	/*diffbandit-installation*
 diffbandit-jj	diffbandit.txt	/*diffbandit-jj*
 diffbandit-launcher	diffbandit.txt	/*diffbandit-launcher*
+diffbandit-lazygit	diffbandit.txt	/*diffbandit-lazygit*
 diffbandit-lua-api	diffbandit.txt	/*diffbandit-lua-api*
 diffbandit-mappings	diffbandit.txt	/*diffbandit-mappings*
 diffbandit-merge	diffbandit.txt	/*diffbandit-merge*

@@ -62,6 +62,37 @@ local function inside_tmux()
   return vim.env.TMUX ~= nil and vim.env.TMUX ~= ""
 end
 
+--- Path of the terminal attached to a specific standard fd (0/1/2), or nil.
+function M.tty_for_fd(fd)
+  local uv = vim and (vim.uv or vim.loop)
+  if uv and uv.fs_readlink then
+    local ok, target = pcall(uv.fs_readlink, "/proc/self/fd/" .. tostring(fd))
+    if ok and type(target) == "string" and (
+      target:sub(1, 9) == "/dev/pts/" or target:sub(1, 9) == "/dev/ttys" or target:match("^/dev/tty%w+$") ~= nil
+    ) then
+      return target
+    end
+  end
+  local ok_ffi, ffi = pcall(require, "ffi")
+  if ok_ffi then
+    pcall(ffi.cdef, "int isatty(int fd);")
+    pcall(ffi.cdef, "char *ttyname(int fd);")
+    local ok, res = pcall(function()
+      if ffi.C.isatty(fd) == 1 then
+        local name = ffi.C.ttyname(fd)
+        if name ~= nil then
+          return ffi.string(name)
+        end
+      end
+      return nil
+    end)
+    if ok and type(res) == "string" and res ~= "" then
+      return res
+    end
+  end
+  return nil
+end
+
 --- Path of the terminal Neovim is attached to (its standard fds; the
 --- --embed server inherits them from the TUI), or nil when unknown.
 local own_tty_cache = nil
@@ -73,24 +104,16 @@ local function own_tty()
     return own_tty_cache or nil
   end
   own_tty_cache = false
-  local ok_ffi, ffi = pcall(require, "ffi")
-  if ok_ffi then
-    pcall(ffi.cdef, "int isatty(int fd);")
-    pcall(ffi.cdef, "char *ttyname(int fd);")
-    pcall(function()
-      for fd = 0, 2 do
-        if ffi.C.isatty(fd) == 1 then
-          local name = ffi.C.ttyname(fd)
-          if name ~= nil then
-            own_tty_cache = ffi.string(name)
-            return
-          end
-        end
-      end
-    end)
+  for fd = 0, 2 do
+    local name = M.tty_for_fd(fd)
+    if name then
+      own_tty_cache = name
+      return name
+    end
   end
   return own_tty_cache or nil
 end
+M.own_tty = own_tty
 
 --- $TMUX can be inherited by a program that is not running in that tmux
 --- pane at all (Zellij, a terminal emulator or ssh started from inside
@@ -744,7 +767,7 @@ function M.transmission(config)
   return state.transmission or "direct"
 end
 
-local function measure_cell()
+local function measure_cell(tty_path)
   local ok_ffi, ffi = pcall(require, "ffi")
   if not ok_ffi then
     return nil
@@ -764,6 +787,15 @@ local function measure_cell()
     return { w = math.floor(ws.ws_xpixel / ws.ws_col), h = math.floor(ws.ws_ypixel / ws.ws_row) }
   end
   local ok, size = pcall(function()
+    if type(tty_path) == "string" and tty_path ~= "" then
+      local fd = ffi.C.open(tty_path, 0)
+      if fd < 0 then
+        return nil
+      end
+      local found = query(fd)
+      ffi.C.close(fd)
+      return found
+    end
     -- Since Neovim 0.10 the editor runs as an `--embed` server under the TUI
     -- process. It has no controlling terminal (open("/dev/tty") fails) but
     -- inherits the terminal on its standard fds, so ask those first.
@@ -787,6 +819,15 @@ local function measure_cell()
     return size
   end
   return nil
+end
+
+--- Measure cell pixel size `{ w, h }` on an explicit TTY device path
+--- (shared by the Lazygit/CLI pager when probing an outer host TTY).
+function M.measure_cell_at(tty_path)
+  if type(tty_path) ~= "string" or tty_path == "" then
+    return nil
+  end
+  return measure_cell(tty_path)
 end
 
 --- Cell size in pixels: ui.kitty.cell_px override, else TIOCGWINSZ pixel

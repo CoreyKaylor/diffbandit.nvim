@@ -502,6 +502,11 @@ function M.apply(config)
     apply_group(group, opts)
   end
   apply_diff_variants(config)
+  -- Keep the headless Lazygit/CLI pager palette synced with the live colorscheme.
+  local ok_t, pager_theme = pcall(require, "diffbandit.pager.theme")
+  if ok_t and pager_theme.export_current then
+    pcall(pager_theme.export_current)
+  end
 end
 
 return M

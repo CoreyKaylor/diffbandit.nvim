@@ -491,6 +491,79 @@ git config --global mergetool.diffbandit.trustExitCode true
 git config --global difftool.diffbandit.cmd 'diffbandit diff "$LOCAL" "$REMOTE"'
 ```
 
+### Lazygit diff renderer (and ANSI pager)
+
+`bin/diffbandit` also runs as a fast, headless ANSI diff renderer (`nvim -l`,
+no user config loaded) for [Lazygit](https://github.com/jesseduffield/lazygit)
+— the same way you configure `delta` (`stdinFilter`) or `difftastic`
+(`extDiff`) — as well as `git diff | diffbandit pager` (matching the native
+Rust `diffbandit pager` / `diffbandit ext-diff` CLI flags and layout):
+
+- **`diffbandit pager`**: reads a unified diff from `stdin` (including `git show`
+  headers, diffstats, and multi-file patches) and renders DiffBandit's
+  compact no-filler side-by-side layout with anti-aliased **Kitty graphics
+  Bezier ribbons** (automatically enabled in Rex, Ghostty, and Kitty via
+  Unicode placeholders, falling back to Unicode cell connectors elsewhere),
+  within-file **moved-block detection** (violet ribbons), word-level emphasis,
+  and Treesitter syntax highlighting synced to your Neovim colorscheme.
+- **`diffbandit ext-diff`**: implements Git's `GIT_EXTERNAL_DIFF` interface,
+  diffing full left and right files directly with DiffBandit's smart-align
+  engine, automatic **Smart Dependency Delta** views for lockfiles
+  (`Cargo.lock`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `uv.lock`,
+  `poetry.lock`, `go.sum`), Kitty **visual image diffs** for PNG/BMP/JPEG/WebP,
+  and unchanged-line folding (`--context N` or `--full`).
+- **`diffbandit sync-theme`**: refreshes the cached pager palette from your
+  active Neovim colorscheme (also refreshed automatically whenever DiffBandit
+  runs inside Neovim — and automatically picked up by the standalone native
+  Rust `diffbandit pager` binary too).
+
+Make sure `bin/diffbandit` (or the standalone Rust `diffbandit` binary) is on
+`PATH`, then add it to `~/.config/lazygit/config.yml`:
+
+```yaml
+# Lazygit v0.64+ (`|` in Lazygit cycles between renderers)
+git:
+  diffRenderers:
+    # Delta-style stdin filter (DiffBandit compact ribbon layout)
+    - type: stdinFilter
+      name: diffbandit
+      colorArg: never
+      command: diffbandit pager --{{colorScheme}} --width={{width}}
+
+    # Optional: external diff mode (full-file diff, lockfile Smart Diff, visual image diffs)
+    - type: extDiff
+      name: diffbandit ext-diff
+      command: diffbandit ext-diff --{{colorScheme}} --width={{width}} --context={{diffContext}}
+```
+
+For older Lazygit versions (`< v0.64`):
+
+```yaml
+git:
+  pagers:
+    - colorArg: never
+      pager: diffbandit pager --dark
+    # or:
+    # - externalDiffCommand: diffbandit ext-diff --dark
+```
+
+Common flags for `pager` and `ext-diff`:
+
+- `--dark` / `--light` — color palette (matches Lazygit's `--{{colorScheme}}`)
+- `--width N` / `-w N` — output width in columns (falls back to `$COLUMNS`, then `120`)
+- `--renderer=auto|kitty|cells` (or `--kitty` / `--cells`) — auto-detect Kitty
+  graphics Bezier ribbons (default), force Kitty graphics, or use Unicode cells
+- `--context N` / `-U N` / `--full` — context lines around hunks or full-file
+  view in `ext-diff`
+- `--smart` / `--no-smart` — force or disable structured & lockfile Smart Diff
+  (default: auto for lockfiles)
+- `--moves` / `--no-moves` — enable/disable within-file moved-block detection
+  (default: on)
+- `--no-syntax` — disable syntax highlighting
+- `--no-color` / `--color=always|auto|never` — control ANSI color output
+- `--tab-width N` — tab expansion width (default `4`)
+- `--ignore-whitespace` / `-b` — ignore whitespace differences
+
 For jj, see [Jujutsu (jj)](#jujutsu-jj) below.
 
 ## Jujutsu (jj)

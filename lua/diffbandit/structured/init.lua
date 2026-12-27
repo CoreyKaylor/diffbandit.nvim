@@ -63,6 +63,10 @@ function M.detect_format(path)
   return nil
 end
 
+function M.format_label(fmt)
+  return FORMAT_LABELS[fmt] or fmt
+end
+
 function M.is_lockfile(fmt)
   return fmt == "cargo_lock" or fmt == "uv_lock" or fmt == "poetry_lock"
     or fmt == "package_lock" or fmt == "pnpm_lock" or fmt == "yarn_lock"

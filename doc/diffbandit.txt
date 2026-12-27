@@ -638,6 +638,33 @@ External tool mode works outside any repository:
   git config --global mergetool.diffbandit.trustExitCode true
   git config --global difftool.diffbandit.cmd 'diffbandit diff "$LOCAL" "$REMOTE"'
 <
+                                                     *diffbandit-lazygit*
+Lazygit diff renderer and ANSI pager mode:
+>sh
+  diffbandit pager [--dark|--light] [--width N] [--kitty|--cells] [--no-moves]
+  diffbandit ext-diff [--dark|--light] [--width N] [--context N|--full] [--smart|--no-smart] ...
+  diffbandit sync-theme [--dark|--light]
+<
+Both renderers run headlessly via `nvim -l` (without loading user config),
+reusing DiffBandit's diff, moved-block, structured/lockfile, image diff,
+connector, and Kitty Bezier ribbon engines while matching your cached Neovim
+colorscheme. In Lazygit `~/.config/lazygit/config.yml` (v0.64+):
+>yaml
+  git:
+    diffRenderers:
+      - type: stdinFilter
+        name: diffbandit
+        colorArg: never
+        command: diffbandit pager --{{colorScheme}} --width={{width}}
+      - type: extDiff
+        name: diffbandit ext-diff
+        command: diffbandit ext-diff --{{colorScheme}} --width={{width}} --context={{diffContext}}
+<
+Pass `--no-syntax` to skip Treesitter highlighting, `--no-moves` to disable
+moved-block ribbons, `--smart` / `--no-smart` to control structured/lockfile
+Smart Diff, `--no-color` to disable ANSI escapes, `--tab-width N` to set tab
+stops, or `--ignore-whitespace`.
+
 See |diffbandit-jj| for the jj configuration.
 
 ==============================================================================

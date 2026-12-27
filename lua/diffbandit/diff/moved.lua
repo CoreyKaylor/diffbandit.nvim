@@ -96,6 +96,7 @@ local function find_best_exact_run(del_cands, add_cands, used_del, used_add, add
                 local interior = doff > 1 and aoff > 1
                   and not used_del[dc_idx][doff - 1]
                   and not used_add[ac_idx][aoff - 1]
+                  and dc.norm[doff - 1] ~= ""
                   and dc.norm[doff - 1] == ac.norm[aoff - 1]
                 if not interior then
                   local max_ext = math.min(dlen - doff + 1, #ac.norm - aoff + 1)

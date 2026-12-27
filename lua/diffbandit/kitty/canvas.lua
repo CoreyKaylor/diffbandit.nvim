@@ -16,6 +16,7 @@ local ids = require("diffbandit.kitty.ids")
 local native = require("diffbandit.native")
 local protocol = require("diffbandit.kitty.protocol")
 local raster = require("diffbandit.kitty.raster")
+local tmux = require("diffbandit.kitty.tmux")
 local winbar = require("diffbandit.util.winbar")
 local zlib = require("diffbandit.kitty.zlib")
 
@@ -84,10 +85,10 @@ local function hl_rgb(name, field)
   return { math.floor(v / 65536) % 256, math.floor(v / 256) % 256, v % 256 }
 end
 
---- Ribbon palette from the theme-derived connector groups (respects user
---- highlight overrides): band fill = DiffBanditConnector<Kind>.bg, active
---- border = DiffBanditConnector<Kind>Line.fg.
-function M.palette(config)
+--- Encode a raw `{ add, delete, change, move } -> { fill, border }` palette
+--- into the terminal's image colorspace (Display P3 on macOS Ghostty, sRGB
+--- elsewhere). Shared by both the Neovim canvas and the headless pager.
+function M.encode_palette(raw_palette, config)
   local palette = {}
   local space = color.image_colorspace(config)
   local parts = { space }
@@ -98,13 +99,29 @@ function M.palette(config)
     return rgb
   end
   for _, kind in ipairs({ "add", "delete", "change", "move" }) do
-    local cap = kind:sub(1, 1):upper() .. kind:sub(2)
-    local fill = encode(hl_rgb("DiffBanditConnector" .. cap, "bg"))
-    local border = encode(hl_rgb("DiffBanditConnector" .. cap .. "Line", "fg")) or fill
+    local entry = raw_palette and raw_palette[kind]
+    local fill = encode(entry and entry.fill or nil)
+    local border = encode(entry and entry.border or nil) or fill
     palette[kind] = { fill = fill, border = border }
     parts[#parts + 1] = table.concat(fill or { "-" }, ",") .. "/" .. table.concat(border or { "-" }, ",")
   end
-  return palette, table.concat(parts, ";")
+  return palette, table.concat(parts, ";"), space == "display-p3"
+end
+
+--- Ribbon palette from the theme-derived connector groups (respects user
+--- highlight overrides): band fill = DiffBanditConnector<Kind>.bg, active
+--- border = DiffBanditConnector<Kind>Line.fg.
+function M.palette(config)
+  local raw = {}
+  for _, kind in ipairs({ "add", "delete", "change", "move" }) do
+    local cap = kind:sub(1, 1):upper() .. kind:sub(2)
+    raw[kind] = {
+      fill = hl_rgb("DiffBanditConnector" .. cap, "bg"),
+      border = hl_rgb("DiffBanditConnector" .. cap .. "Line", "fg"),
+    }
+  end
+  local palette, key = M.encode_palette(raw, config)
+  return palette, key
 end
 
 -- Placeholder cells: fg encodes the image id; bg is the gutter background
@@ -168,6 +185,66 @@ local function capped_cell(cell, cols, rows, max_px)
     h = math.max(1, math.floor(h * scale))
   end
   return w, h
+end
+M.capped_cell = capped_cell
+
+--- Rasterize, compress, and encode a ribbon band as ready-to-write Kitty
+--- graphics protocol wire bytes (using fused Rust FFI when available, else
+--- pure LuaJIT). Shared by Neovim and the Lazygit/CLI pager.
+function M.render_ribbons_wire(ribbons, opts)
+  local cols = opts.cols
+  local rows = opts.rows
+  local cw, ch = capped_cell(opts.cell, cols, rows, opts.max_image_px)
+  local inner = math.max(1, cols - 2) * cw
+  local curve_w = math.min(inner, connector_width.kitty_divider_px(opts.config or {}, { w = cw, h = ch }))
+  local render_spec = {
+    cols = cols,
+    rows = rows,
+    cell_w = cw,
+    cell_h = ch,
+    curve_x0 = (cols > 2 and cw or 0) + (inner - curve_w) / 2,
+    curve_w = curve_w,
+    palette = opts.palette,
+    insertion_line = opts.insertion_line,
+    display_p3 = opts.display_p3 == true,
+  }
+
+  local id = opts.id
+  local compress = opts.compress ~= false
+  local use_tmux = opts.use_tmux == true
+  local quiet = opts.quiet or 1
+  local prefix = ""
+  if opts.delete_before then
+    local del = protocol.delete(id)
+    prefix = use_tmux and tmux.wrap(del) or del
+  end
+
+  local api = native.get()
+  if api and api.render_ribbons_kitty then
+    return prefix .. api.render_ribbons_kitty(ribbons, render_spec, id, compress, use_tmux)
+  end
+
+  local bytes, w_px, h_px = raster.render(ribbons, render_spec)
+  local payload, compressed = bytes, false
+  if compress then
+    local z = zlib.compress(bytes, 1)
+    if z and #z < #bytes then
+      payload, compressed = z, true
+    end
+  end
+  local chunks = protocol.transmit({
+    id = id,
+    width = w_px,
+    height = h_px,
+    cols = cols,
+    rows = rows,
+    medium = "d",
+    data = payload,
+    compressed = compressed,
+    quiet = quiet,
+  })
+  local body = use_tmux and tmux.wrap_all(chunks) or table.concat(chunks)
+  return prefix .. body
 end
 
 local function transmit(host, st, bytes, width, height, layout)

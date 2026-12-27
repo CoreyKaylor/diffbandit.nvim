@@ -41,6 +41,14 @@ External tool mode (jj merge-tools, git mergetool/difftool):
   diffbandit diff <left> <right>
                   read-only folder or file diff
 
+ANSI diff renderer mode (Lazygit diffRenderers, git pager, GIT_EXTERNAL_DIFF):
+  diffbandit pager [--dark|--light] [--width N] [--kitty|--cells] [--no-moves] [--no-syntax]
+                  render a unified diff from stdin as DiffBandit ANSI + Kitty ribbon output
+  diffbandit ext-diff [--dark|--light] [--width N] [--context N|--full] [--smart|--no-smart] <git-ext-diff-args...>
+                  render a git external diff (or <left> <right>) as DiffBandit ANSI + Kitty output
+  diffbandit sync-theme [--dark|--light]
+                  refresh the cached pager color palette from your Neovim colorscheme
+
 Environment:
   DIFFBANDIT_NVIM          nvim executable (default: nvim)
   DIFFBANDIT_NVIM_APPNAME  NVIM_APPNAME for a dedicated nvim config
@@ -49,6 +57,25 @@ EOF
 
 case "$1" in
   -h|--help|help) usage; exit 0 ;;
+  pager|ext-diff|sync-theme)
+    # Resolve symlinked bin/diffbandit to find lua/diffbandit/pager/cli.lua
+    # without loading user init.lua (~10ms startup via `nvim -l`).
+    self="$0"
+    while [ -L "$self" ]; do
+      link=$(readlink "$self") || break
+      case "$link" in
+        /*) self="$link" ;;
+        *)  self="$(dirname "$self")/$link" ;;
+      esac
+    done
+    root=$(CDPATH= cd -- "$(dirname "$self")/.." && pwd -P)
+    cli="$root/lua/diffbandit/pager/cli.lua"
+    if [ ! -f "$cli" ]; then
+      echo "diffbandit: cannot locate $cli (symlink bin/diffbandit instead of copying)" >&2
+      exit 1
+    fi
+    exec "${DIFFBANDIT_NVIM:-nvim}" -l "$cli" "$@"
+    ;;
 esac
 
 if [ -n "$DIFFBANDIT_NVIM_APPNAME" ]; then
