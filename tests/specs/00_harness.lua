@@ -607,6 +607,53 @@ do
   assert_eq(rows[1].kind, "add", "First source line should project to the first overview row")
   assert_eq(rows[5].kind, "delete", "Current chunk should win same-row overview collisions")
   assert_eq(rows[10].kind, "change", "Last source line should project to the last overview row")
+
+  -- When purrview.nvim is loaded and replaces DiffBandit's overview,
+  -- overview.enabled() yields unless ui.overview.purrview = false.
+  local prev_loaded = vim.g.loaded_purrview
+  local prev_mod = package.loaded["purrview.integrations.diffbandit"]
+  local refreshed = 0
+  local active = true
+  vim.g.loaded_purrview = true
+  package.loaded["purrview.integrations.diffbandit"] = {
+    replaces_overview = function()
+      return active
+    end,
+    refresh_session = function()
+      refreshed = refreshed + 1
+    end,
+  }
+  assert_eq(overview_mod.replaced_by_purrview(config), true,
+    "Overview should detect active purrview replacement")
+  assert_eq(overview_mod.enabled(config), false,
+    "Built-in overview should yield when purrview replaces it")
+  assert_eq(overview_mod.enabled({ ui = { overview = { enabled = true, purrview = false } } }), true,
+    "ui.overview.purrview = false should keep built-in overview")
+  active = false
+  assert_eq(overview_mod.enabled(config), true,
+    "Built-in overview should stay enabled when purrview disables diffbandit integration")
+  active = true
+
+  -- A live session started while purrview is active omits overview sidecars
+  -- and forwards render_overviews() notifications to purrview.
+  local purr_session = Session.start({
+    left = source_mod.from_text("one\ntwo\n", "a.lua", "a.lua", { role = "left" }),
+    right = source_mod.from_text("one\nTWO\n", "a.lua", "a.lua", { role = "right" }),
+  }, config)
+  assert_eq(purr_session.overview_enabled, false,
+    "Session should disable built-in overview when purrview is active")
+  assert_eq(purr_session.purrview_overview, true,
+    "Session should record purrview overview delegation")
+  assert_eq(purr_session.left_overview_win, nil,
+    "Session should not create left_overview_win when purrview is active")
+  assert_eq(purr_session.right_overview_win, nil,
+    "Session should not create right_overview_win when purrview is active")
+  assert_eq(refreshed > 0, true,
+    "Session render should notify purrview to refresh its strips")
+  purr_session:close()
+
+  vim.g.loaded_purrview = prev_loaded
+  package.loaded["purrview.integrations.diffbandit"] = prev_mod
 end
 
 -- Viewport rerenders should be coalesced so rapid mouse-wheel scroll events do

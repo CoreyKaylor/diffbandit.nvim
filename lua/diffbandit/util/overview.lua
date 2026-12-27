@@ -29,8 +29,36 @@ local function overview_config(config)
   return config_mod.section(config, "ui", "overview")
 end
 
+--- True when purrview.nvim is installed/loaded and replacing DiffBandit's
+--- built-in overview sidecars. Never forces purrview to load when absent.
+function M.replaced_by_purrview(config)
+  local cfg = overview_config(config)
+  if cfg.enabled == false or cfg.purrview == false then
+    return false
+  end
+  if not (vim.g.loaded_purrview or package.loaded["purrview"] or package.loaded["purrview.integrations.diffbandit"]) then
+    return false
+  end
+  local ok, integration = pcall(require, "purrview.integrations.diffbandit")
+  if not (ok and type(integration) == "table" and type(integration.replaces_overview) == "function") then
+    return false
+  end
+  local ok_rep, replaces = pcall(integration.replaces_overview)
+  return ok_rep and replaces == true
+end
+
+function M.notify_purrview(session)
+  local ok, integration = pcall(require, "purrview.integrations.diffbandit")
+  if ok and type(integration) == "table" and type(integration.refresh_session) == "function" then
+    pcall(integration.refresh_session, session)
+  end
+end
+
 function M.enabled(config)
-  return overview_config(config).enabled ~= false
+  if overview_config(config).enabled == false then
+    return false
+  end
+  return not M.replaced_by_purrview(config)
 end
 
 function M.width(config)

@@ -181,6 +181,7 @@ function Session.start(sources, config, opts)
   self.disposed = false
 
   assign_pane_metrics(self, sources, view)
+  self.purrview_overview = overview.replaced_by_purrview(self.config)
   self.overview_enabled = overview.enabled(self.config)
   self.overview_width = self.overview_enabled and overview.width(self.config) or 0
   self.connector_width_cache = {}
@@ -345,6 +346,9 @@ end
 
 function Session:render_overviews()
   if not self.overview_enabled then
+    if self.purrview_overview then
+      overview.notify_purrview(self)
+    end
     return
   end
   if not (
@@ -1127,7 +1131,7 @@ end
 
 -- Debounced overview paint for CursorMoved (full render still paints immediately).
 function Session:request_overview_render()
-  if self.disposed or not self.overview_enabled then
+  if self.disposed or (not self.overview_enabled and not self.purrview_overview) then
     return
   end
   local overview_cfg = config_mod.section(self.config, "ui", "overview")

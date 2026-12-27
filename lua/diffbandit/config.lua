@@ -104,6 +104,10 @@ local defaults = {
       enabled = true,
       width = 1,
       cursor = true,
+      -- Yield the built-in overview sidecars to purrview.nvim when installed
+      -- and its diffbandit integration is enabled. Set false to keep
+      -- DiffBandit's own overview even when purrview.nvim is loaded.
+      purrview = true,
       -- CursorMoved overview repaint (marks already cached; cursor glyph moves).
       debounce_ms = 32,
     },
