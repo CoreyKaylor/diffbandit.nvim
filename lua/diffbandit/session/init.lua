@@ -22,6 +22,7 @@ local keyhelp = require("diffbandit.util.keyhelp")
 local view_builder = require("diffbandit.diff.view")
 local keep_view = require("diffbandit.session.keep_view")
 local diff_document = require("diffbandit.diff.document")
+local structured = require("diffbandit.structured")
 local kitty = require("diffbandit.kitty")
 local winbar = require("diffbandit.util.winbar")
 local layout = require("diffbandit.util.layout")
@@ -104,6 +105,13 @@ local set_buffer_options = nvim.set_buffer_options
 
 local function apply_document_model(self, model, invalidate)
   self.hunks = model.hunks
+  self.moves = model.moves or {}
+  self.move_index = model.move_index or { left_map = {}, right_map = {}, by_id = {} }
+  self.aligned_move = nil
+  if self.detect_moved == nil then
+    local mb = (((self.config or {}).diff or {}).moved_blocks) or {}
+    self.detect_moved = mb.enabled ~= false
+  end
   self.view = model.view
   self.document_model = model
   self.document_identity = model.identity
@@ -152,6 +160,87 @@ local function entry_identity(entry)
   return { path = entry.path, old_path = entry.old_path }
 end
 
+local function source_text_string(src)
+  if not src then
+    return ""
+  end
+  if type(src.text) == "string" then
+    return src.text
+  end
+  return table.concat(src.lines or {}, "\n")
+end
+
+local function make_projected_side(orig, text_str, summary)
+  local clean = (text_str or ""):gsub("\r\n", "\n"):gsub("\n$", "")
+  local lines = clean == "" and {} or vim.split(clean, "\n", { plain = true })
+  return {
+    lines = lines,
+    text = text_str or "",
+    eol = true,
+    editable = nil,
+    filetype = nil,
+    path = orig and orig.path or nil,
+    display_path = orig and orig.display_path or nil,
+    git_relpath = orig and orig.git_relpath or nil,
+    label = orig and orig.label or nil,
+    ref_label = orig and orig.ref_label or nil,
+    git_ref = orig and orig.git_ref or nil,
+    git_target = orig and orig.git_target or nil,
+    git_state = orig and orig.git_state or nil,
+    structured = true,
+    structured_summary = summary,
+  }
+end
+
+local function resolve_structured_sources(self, raw_sources)
+  self.structured_overrides = self.structured_overrides or {}
+  self._raw_sources = raw_sources
+  self.structured_active = false
+  self.structured_summary = nil
+  self.structured_format = nil
+  self.structured_available = false
+  self.structured_path = nil
+
+  if not raw_sources or not raw_sources.left or not raw_sources.right then
+    return raw_sources
+  end
+  local l, r = raw_sources.left, raw_sources.right
+  if l.binary_hex or r.binary_hex or l.binary_hidden or r.binary_hidden
+      or l.image_meta or r.image_meta then
+    return raw_sources
+  end
+  local path = r.git_relpath or r.path or r.display_path or l.git_relpath or l.path or l.display_path
+  local default_smart, fmt = structured.default_smart_for(path, self.config)
+  if not fmt then
+    return raw_sources
+  end
+  local sc = structured.config(self.config)
+  if (structured.is_lockfile(fmt) and sc.lockfiles == "off")
+      or (not structured.is_lockfile(fmt) and sc.data == "off") then
+    return raw_sources
+  end
+  self.structured_available = true
+  self.structured_path = path
+  self.structured_format = fmt
+
+  local override = self.structured_overrides[path]
+  local want_smart = override ~= nil and override or default_smart
+  if not want_smart then
+    return raw_sources
+  end
+
+  local proj = structured.project(path, source_text_string(l), source_text_string(r), self.config)
+  if not proj then
+    return raw_sources
+  end
+  self.structured_active = true
+  self.structured_summary = proj.summary
+  return {
+    left = make_projected_side(l, proj.left_text, proj.summary),
+    right = make_projected_side(r, proj.right_text, proj.summary),
+  }
+end
+
 function Session.start(sources, config, opts)
   opts = opts or {}
   local self = setmetatable({}, Session)
@@ -162,6 +251,7 @@ function Session.start(sources, config, opts)
   self.file_queue_index = opts.queue and (opts.queue.index or 1) or nil
   self.last_emitted_file = entry_identity(queue_host.current_entry(self))
   self.document_lru = diff_document.new_lru()
+  sources = resolve_structured_sources(self, sources)
   local model, err = build_document_for_sources(self, sources, config)
   if not model then
     return nil, err
@@ -882,11 +972,13 @@ function Session:setup_keymaps()
     end
     if hunk_keys.next then
       map(buf, hunk_keys.next, function()
+        self.aligned_move = nil
         self:goto_next_chunk()
       end, "Hunks", "Next hunk")
     end
     if hunk_keys.prev then
       map(buf, hunk_keys.prev, function()
+        self.aligned_move = nil
         self:goto_prev_chunk()
       end, "Hunks", "Previous hunk")
     end
@@ -921,6 +1013,34 @@ function Session:setup_keymaps()
       map(buf, fold_cfg.toggle_key, function()
         self:toggle_fold_unchanged()
       end, "View", "Toggle folding unchanged lines")
+    end
+    local mb_cfg = (((self.config or {}).diff or {}).moved_blocks) or {}
+    if mb_cfg.jump_key ~= false then
+      map(buf, mb_cfg.jump_key or "gm", function()
+        self:jump_moved_peer()
+      end, "Navigation", "Jump to moved block origin / destination")
+    end
+    if mb_cfg.align_key ~= false then
+      map(buf, mb_cfg.align_key or "gM", function()
+        self:toggle_align_moved()
+      end, "Navigation", "Temporarily align moved block side-by-side")
+    end
+    if mb_cfg.toggle_key ~= false then
+      map(buf, mb_cfg.toggle_key or "gzm", function()
+        self:toggle_moved_blocks()
+      end, "View", "Toggle moved-block detection")
+    end
+    local sc = structured.config(self.config)
+    local has_img = self.image_diff and (self.image_diff.active or self.image_diff.left_img or self.image_diff.right_img)
+    if self.structured_available and not has_img then
+      if sc.toggle_key and sc.toggle_key ~= false then
+        map(buf, sc.toggle_key, function()
+          self:toggle_structured_view()
+        end, "View", self.structured_active and "Switch to raw editable diff" or "Switch to Smart structured view")
+      end
+      map(buf, "gzs", function()
+        self:toggle_structured_view()
+      end, "View", self.structured_active and "Switch to raw editable diff" or "Switch to Smart structured view")
     end
     if self.file_queue and git_keys.next then
       map(buf, git_keys.next, function()
@@ -1081,6 +1201,36 @@ function Session:setup_keymaps()
     end)
     if self.panel and self.panel.nav_buf then
       self.image_diff:sync_panel_keymaps(self.panel.nav_buf)
+    end
+  end
+  if self.panel and self.panel.nav_buf and vim.api.nvim_buf_is_valid(self.panel.nav_buf) then
+    local nav = self.panel.nav_buf
+    local mb_cfg = (((self.config or {}).diff or {}).moved_blocks) or {}
+    if mb_cfg.jump_key ~= false then
+      pcall(vim.keymap.set, "n", mb_cfg.jump_key or "gm", function()
+        self:jump_moved_peer()
+      end, keyhelp.opts(nav, "Navigation", "Jump to moved block origin / destination", opts))
+    end
+    if mb_cfg.align_key ~= false then
+      pcall(vim.keymap.set, "n", mb_cfg.align_key or "gM", function()
+        self:toggle_align_moved()
+      end, keyhelp.opts(nav, "Navigation", "Temporarily align moved block side-by-side", opts))
+    end
+    if mb_cfg.toggle_key ~= false then
+      pcall(vim.keymap.set, "n", mb_cfg.toggle_key or "gzm", function()
+        self:toggle_moved_blocks()
+      end, keyhelp.opts(nav, "View", "Toggle moved-block detection", opts))
+    end
+    local sc = structured.config(self.config)
+    local has_img = self.image_diff and (self.image_diff.active or self.image_diff.left_img or self.image_diff.right_img)
+    if sc.toggle_key and sc.toggle_key ~= false and not has_img then
+      if self.structured_available then
+        pcall(vim.keymap.set, "n", sc.toggle_key, function()
+          self:toggle_structured_view()
+        end, keyhelp.opts(nav, "View", self.structured_active and "Switch to raw editable diff" or "Switch to Smart structured view", opts))
+      else
+        pcall(vim.keymap.del, "n", sc.toggle_key, { buffer = nav })
+      end
     end
   end
   keymaps.reassert_later(self, { self.left_buf, self.right_buf })
@@ -2094,6 +2244,7 @@ end
 function Session:replace_sources(sources, opts)
   opts = opts or {}
   self:clear_keymaps()
+  sources = resolve_structured_sources(self, sources)
   local old_left_editable = self.left and self.left.editable
   local old_left_active = self.preserve_left_buffer_lines == true
   local old_left_buf = self.left_buf
@@ -3423,6 +3574,159 @@ end
 
 function Session:toggle_fold_unchanged()
   return self:set_fold_unchanged(not self.fold_unchanged)
+end
+
+function Session:active_moved_block()
+  if self.detect_moved == false or not self.moves or #self.moves == 0 then
+    return nil
+  end
+  local idx = self.move_index
+  if not idx then
+    return nil
+  end
+  local cur_win = vim.api.nvim_get_current_win()
+  if cur_win == self.left_win and vim.api.nvim_win_is_valid(self.left_win) then
+    local line = vim.api.nvim_win_get_cursor(self.left_win)[1]
+    if idx.left_map[line] then
+      return idx.left_map[line], "left"
+    end
+  elseif cur_win == self.right_win and vim.api.nvim_win_is_valid(self.right_win) then
+    local line = vim.api.nvim_win_get_cursor(self.right_win)[1]
+    if idx.right_map[line] then
+      return idx.right_map[line], "right"
+    end
+  end
+  if self.current_chunk and self.current_chunk > 0 then
+    for _, m in ipairs(self.moves) do
+      if m.left_hunk == self.current_chunk then
+        return m, "left"
+      elseif m.right_hunk == self.current_chunk then
+        return m, "right"
+      end
+    end
+  end
+  -- From Commit Panel (or before pressing ]c), fall back to the first moved block
+  -- so gm / gM work immediately without requiring a separate hunk jump first.
+  if cur_win ~= self.left_win and cur_win ~= self.right_win then
+    return self.moves[1], "left"
+  end
+  return nil
+end
+
+function Session:active_move_id()
+  if self.detect_moved == false or not self.moves or #self.moves == 0 then
+    return nil
+  end
+  if self.aligned_move then
+    return self.aligned_move
+  end
+  local m = self:active_moved_block()
+  return m and m.id or nil
+end
+
+function Session:jump_moved_peer()
+  local m, side = self:active_moved_block()
+  if not m then
+    vim.notify("DiffBandit: cursor is not on a moved block", vim.log.levels.INFO)
+    return false
+  end
+  self.aligned_move = nil
+  local target_side = side == "left" and "right" or "left"
+  local target_win = target_side == "left" and self.left_win or self.right_win
+  local target_line = target_side == "left" and m.left.start or m.right.start
+  local target_hunk = target_side == "left" and m.left_hunk or m.right_hunk
+  if not (target_win and vim.api.nvim_win_is_valid(target_win)) then
+    return false
+  end
+  self.current_chunk = target_hunk or self.current_chunk
+  pcall(vim.api.nvim_set_current_win, target_win)
+  local line_count = vim.api.nvim_buf_line_count(vim.api.nvim_win_get_buf(target_win))
+  local clamped = math.max(1, math.min(line_count, target_line))
+  pcall(vim.api.nvim_win_set_cursor, target_win, { clamped, 0 })
+  local top = math.max(1, clamped - 3)
+  set_win_view_topline(target_win, top)
+  self:render()
+  local note = m.exact and (m.indent_only and "indent" or "exact")
+    or (m.edit_count == 1 and "1 edit" or (tostring(m.edit_count) .. " edits"))
+  vim.notify(string.format(
+    "DiffBandit: moved #%d -> %s:%d (%s)",
+    m.id, target_side == "left" and "L" or "R", clamped, note
+  ), vim.log.levels.INFO)
+  return true
+end
+
+function Session:toggle_align_moved()
+  if self.aligned_move then
+    self.aligned_move = nil
+    if self.current_chunk and self.current_chunk > 0 then
+      pcall(self.goto_chunk, self, self.current_chunk)
+    else
+      self:render()
+    end
+    vim.notify("DiffBandit: restored normal scroll alignment", vim.log.levels.INFO)
+    return false
+  end
+  local m = self:active_moved_block()
+  if not m then
+    vim.notify("DiffBandit: cursor is not on a moved block", vim.log.levels.INFO)
+    return false
+  end
+  self.aligned_move = m.id
+  local l_top = math.max(1, m.left.start - 2)
+  local r_top = math.max(1, m.right.start - 2)
+  self:set_viewport_toplines_preserve_cursors(l_top, r_top, { m.left.start, 0 }, { m.right.start, 0 })
+  self:render()
+  local note = m.exact and (m.indent_only and "indent" or "exact")
+    or (m.edit_count == 1 and "1 edit" or (tostring(m.edit_count) .. " edits"))
+  vim.notify(string.format(
+    "DiffBandit: aligned move #%d (L:%d <-> R:%d, %s) — gM or ]c to restore",
+    m.id, m.left.start, m.right.start, note
+  ), vim.log.levels.INFO)
+  return true
+end
+
+function Session:set_moved_blocks(enabled)
+  self.detect_moved = enabled == true
+  if not self.detect_moved then
+    self.aligned_move = nil
+  end
+  self:invalidate_render_caches()
+  self:render()
+  vim.notify(string.format(
+    "DiffBandit: moved-block detection %s (%d moved)",
+    self.detect_moved and "ON" or "OFF",
+    #(self.moves or {})
+  ), vim.log.levels.INFO)
+  return self.detect_moved
+end
+
+function Session:toggle_moved_blocks()
+  return self:set_moved_blocks(self.detect_moved == false)
+end
+
+function Session:set_structured_view(enabled)
+  if not self.structured_available or not self.structured_path or not self._raw_sources then
+    vim.notify("DiffBandit: structured view is not available for this file type", vim.log.levels.INFO)
+    return false
+  end
+  self.structured_overrides = self.structured_overrides or {}
+  self.structured_overrides[self.structured_path] = enabled == true
+  self:replace_sources(self._raw_sources)
+  if self.structured_active then
+    vim.notify(
+      "DiffBandit: Smart structured view (" .. (self.structured_summary or "active") .. ") — press x for raw",
+      vim.log.levels.INFO
+    )
+  elseif enabled then
+    vim.notify("DiffBandit: could not parse structured view — showing raw diff", vim.log.levels.WARN)
+  else
+    vim.notify("DiffBandit: raw editable diff — press x for Smart structured view", vim.log.levels.INFO)
+  end
+  return self.structured_active == true
+end
+
+function Session:toggle_structured_view()
+  return self:set_structured_view(not self.structured_active)
 end
 
 return Session

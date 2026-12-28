@@ -100,8 +100,10 @@ diffbandit-launcher	diffbandit.txt	/*diffbandit-launcher*
 diffbandit-lua-api	diffbandit.txt	/*diffbandit-lua-api*
 diffbandit-mappings	diffbandit.txt	/*diffbandit-mappings*
 diffbandit-merge	diffbandit.txt	/*diffbandit-merge*
+diffbandit-moved-blocks	diffbandit.txt	/*diffbandit-moved-blocks*
 diffbandit-overview	diffbandit.txt	/*diffbandit-overview*
 diffbandit-q	diffbandit.txt	/*diffbandit-q*
+diffbandit-structured	diffbandit.txt	/*diffbandit-structured*
 diffbandit-testing	diffbandit.txt	/*diffbandit-testing*
 diffbandit-u	diffbandit.txt	/*diffbandit-u*
 diffbandit.setup()	diffbandit.txt	/*diffbandit.setup()*

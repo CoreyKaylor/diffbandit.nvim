@@ -18,7 +18,7 @@
 local M = {}
 
 local MIN_ABI_VERSION = 2
-local ABI_VERSION = 3
+local ABI_VERSION = 4
 
 local cdef_installed = false
 local cached_loaded = false
@@ -173,7 +173,12 @@ typedef struct {
     double rt;
     double rb;
     uint8_t active;
-    uint8_t _pad[7];
+    uint8_t alpha;
+    uint8_t custom_r;
+    uint8_t custom_g;
+    uint8_t custom_b;
+    uint8_t has_custom_rgb;
+    uint8_t _pad[2];
 } DbRibbon;
 
 typedef struct {
@@ -519,6 +524,78 @@ DbBytesResult *db_image_compose_kitty(
     bool compress,
     bool tmux_wrap
 );
+
+/* ABI v4: Moved-Block Detection */
+typedef struct {
+    uint32_t min_lines;
+    uint32_t min_non_trivial;
+    uint8_t ignore_indent;
+    uint8_t detect_fuzzy;
+    uint8_t _pad[2];
+    float fuzzy_threshold;
+} DbMoveOptions;
+
+typedef struct {
+    uint32_t id;
+    uint32_t left_hunk;
+    uint32_t right_hunk;
+    uint32_t left_start;
+    uint32_t left_count;
+    uint32_t right_start;
+    uint32_t right_count;
+    uint8_t exact;
+    uint8_t indent_only;
+    uint8_t _pad[2];
+    float similarity;
+    uint32_t edit_count;
+    uint32_t left_spans_offset;
+    uint32_t left_spans_len;
+    uint32_t right_spans_offset;
+    uint32_t right_spans_len;
+} DbMovedBlock;
+
+typedef struct {
+    const DbMovedBlock *moves;
+    size_t moves_len;
+    const DbLineSpanEntry *left_spans;
+    size_t left_spans_len;
+    const DbLineSpanEntry *right_spans;
+    size_t right_spans_len;
+} DbMovesResult;
+
+DbMovesResult *db_detect_moved_blocks(
+    const uint8_t *left_ptr,
+    size_t left_len,
+    const uint8_t *right_ptr,
+    size_t right_len,
+    bool ignore_whitespace,
+    const DbMoveOptions *opts
+);
+void db_moves_result_free(DbMovesResult *result);
+
+typedef struct {
+    const uint8_t *left_ptr;
+    size_t left_len;
+    const uint8_t *right_ptr;
+    size_t right_len;
+    const uint8_t *summary_ptr;
+    size_t summary_len;
+    uint32_t format_code;
+    uint32_t reordered_hidden;
+    uint8_t default_smart;
+    uint8_t ok;
+    uint8_t _pad[2];
+} DbStructuredResult;
+
+DbStructuredResult *db_project_structured(
+    const uint8_t *path_ptr,
+    size_t path_len,
+    const uint8_t *left_ptr,
+    size_t left_len,
+    const uint8_t *right_ptr,
+    size_t right_len
+);
+void db_structured_result_free(DbStructuredResult *result);
 ]])
   cdef_installed = true
 end
@@ -713,10 +790,11 @@ local function build_api(ffi, lib, abi)
     return { tonumber(out.r), tonumber(out.g), tonumber(out.b) }
   end
 
-  function api.render_ribbons_rgba(ribbons, spec)
-    local KIND_CODE = { add = 0, delete = 1, change = 2 }
+  local function pack_ribbons(ribbons, palette)
+    local KIND_CODE = { add = 0, delete = 1, change = 2, move = 3 }
     local n = #(ribbons or {})
     local arr = n > 0 and ffi.new("DbRibbon[?]", n) or nil
+    local move_fill = palette and palette.move and palette.move.fill or nil
     for i = 1, n do
       local r = ribbons[i]
       arr[i - 1].kind = KIND_CODE[r.kind] or 2
@@ -726,8 +804,24 @@ local function build_api(ffi, lib, abi)
       arr[i - 1].rt = r.rt
       arr[i - 1].rb = r.rb
       arr[i - 1].active = r.active and 1 or 0
+      if r.alpha and r.alpha < 0.999 then
+        arr[i - 1].alpha = math.max(1, math.min(255, math.floor(r.alpha * 255 + 0.5)))
+      else
+        arr[i - 1].alpha = 0
+      end
+      if r.kind == "move" and move_fill then
+        arr[i - 1].custom_r = move_fill[1]
+        arr[i - 1].custom_g = move_fill[2]
+        arr[i - 1].custom_b = move_fill[3]
+        arr[i - 1].has_custom_rgb = 1
+      end
     end
+    return arr, n
+  end
+
+  function api.render_ribbons_rgba(ribbons, spec)
     local p = spec.palette or {}
+    local arr, n = pack_ribbons(ribbons, p)
     local il = spec.insertion_line or {}
     local cs = ffi.new("DbRenderSpec")
     cs.cols = spec.cols or 0
@@ -795,20 +889,8 @@ local function build_api(ffi, lib, abi)
   end
 
   function api.render_ribbons_kitty(ribbons, spec, image_id, compress, tmux_wrap)
-    local KIND_CODE = { add = 0, delete = 1, change = 2 }
-    local n = #(ribbons or {})
-    local arr = n > 0 and ffi.new("DbRibbon[?]", n) or nil
-    for i = 1, n do
-      local r = ribbons[i]
-      arr[i - 1].kind = KIND_CODE[r.kind] or 2
-      arr[i - 1].chunk = r.chunk or 0
-      arr[i - 1].lt = r.lt
-      arr[i - 1].lb = r.lb
-      arr[i - 1].rt = r.rt
-      arr[i - 1].rb = r.rb
-      arr[i - 1].active = r.active and 1 or 0
-    end
     local p = spec.palette or {}
+    local arr, n = pack_ribbons(ribbons, p)
     local il = spec.insertion_line or {}
     local cs = ffi.new("DbRenderSpec")
     cs.cols = spec.cols or 0
@@ -1251,6 +1333,98 @@ local function build_api(ffi, lib, abi)
     end
   end
 
+  if (abi_version or 2) >= 4 then
+    function api.detect_moved_blocks(left_text, right_text, ignore_whitespace, opts)
+      left_text = left_text or ""
+      right_text = right_text or ""
+      opts = opts or {}
+      local cs = ffi.new("DbMoveOptions")
+      cs.min_lines = math.max(2, tonumber(opts.min_lines) or 3)
+      cs.min_non_trivial = math.max(1, tonumber(opts.min_non_trivial) or 2)
+      cs.ignore_indent = opts.ignore_indent ~= false and 1 or 0
+      cs.detect_fuzzy = (opts.detect_fuzzy ~= false and opts.fuzzy ~= false) and 1 or 0
+      cs.fuzzy_threshold = tonumber(opts.fuzzy_threshold) or 0.80
+      local res = lib.db_detect_moved_blocks(
+        left_text,
+        #left_text,
+        right_text,
+        #right_text,
+        ignore_whitespace == true,
+        cs
+      )
+      if res == nil then
+        return nil
+      end
+      local out = {}
+      local count = tonumber(res.moves_len)
+      for i = 0, count - 1 do
+        local m = res.moves[i]
+        local inner = nil
+        local ls_len = tonumber(m.left_spans_len)
+        local rs_len = tonumber(m.right_spans_len)
+        if ls_len > 0 or rs_len > 0 then
+          local ls_map, rs_map = {}, {}
+          local ls_off = tonumber(m.left_spans_offset)
+          for j = 0, ls_len - 1 do
+            local e = res.left_spans[ls_off + j]
+            local ln = tonumber(e.line)
+            ls_map[ln] = ls_map[ln] or {}
+            ls_map[ln][#ls_map[ln] + 1] = { tonumber(e.start), tonumber(e["end"]) }
+          end
+          local rs_off = tonumber(m.right_spans_offset)
+          for j = 0, rs_len - 1 do
+            local e = res.right_spans[rs_off + j]
+            local ln = tonumber(e.line)
+            rs_map[ln] = rs_map[ln] or {}
+            rs_map[ln][#rs_map[ln] + 1] = { tonumber(e.start), tonumber(e["end"]) }
+          end
+          inner = { left = ls_map, right = rs_map }
+        end
+        out[i + 1] = {
+          id = tonumber(m.id),
+          left_hunk = tonumber(m.left_hunk),
+          right_hunk = tonumber(m.right_hunk),
+          left = { start = tonumber(m.left_start), count = tonumber(m.left_count) },
+          right = { start = tonumber(m.right_start), count = tonumber(m.right_count) },
+          exact = m.exact ~= 0,
+          indent_only = m.indent_only ~= 0,
+          similarity = tonumber(m.similarity),
+          edit_count = tonumber(m.edit_count),
+          inner_spans = inner,
+        }
+      end
+      lib.db_moves_result_free(res)
+      return out
+    end
+
+    function api.project_structured(path, left_text, right_text)
+      path = path or ""
+      left_text = left_text or ""
+      right_text = right_text or ""
+      local res = lib.db_project_structured(
+        path,
+        #path,
+        left_text,
+        #left_text,
+        right_text,
+        #right_text
+      )
+      if res == nil then
+        return nil
+      end
+      local out = {
+        left_text = ffi.string(res.left_ptr, res.left_len),
+        right_text = ffi.string(res.right_ptr, res.right_len),
+        summary = ffi.string(res.summary_ptr, res.summary_len),
+        format_code = tonumber(res.format_code),
+        reordered_hidden = tonumber(res.reordered_hidden),
+        default_smart = res.default_smart ~= 0,
+      }
+      lib.db_structured_result_free(res)
+      return out
+    end
+  end
+
   return api
 end
 
@@ -1369,6 +1543,8 @@ function M.status()
     path = cached_path,
     abi_version = cached_abi or ABI_VERSION,
     image_native = (cached_abi or 0) >= 3,
+    moved_native = (cached_abi or 0) >= 4,
+    structured_native = (cached_abi or 0) >= 4,
     default_version = installer.DEFAULT_VERSION,
     target = target_info and target_info.target or nil,
     target_err = target_err,

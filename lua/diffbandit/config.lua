@@ -5,6 +5,29 @@ local defaults = {
   deprecation_warnings = true,
   diff = {
     ignore_whitespace = false,
+    -- Within-file moved-block detection (exact, indent-normalized, and
+    -- fuzzy move-with-minor-edits highlighting only the tweaked tokens).
+    moved_blocks = {
+      enabled = true,
+      min_lines = 3,
+      min_non_trivial = 2,
+      ignore_indent = true,
+      fuzzy = true,
+      fuzzy_threshold = 0.80,
+      inactive_ribbon_alpha = 0.24,
+      jump_key = "gm",
+      align_key = "gM",
+      toggle_key = "gzm",
+    },
+    -- Structured data & lockfile Smart View <-> Raw Diff (`x` toggle).
+    -- Lockfiles default to Smart Dependency Delta View ("auto");
+    -- JSON/JSONC/TOML/YAML/CSV/TSV default to raw editable diff ("manual").
+    structured = {
+      lockfiles = "auto",
+      data = "manual",
+      max_bytes = 10 * 1024 * 1024,
+      toggle_key = "x",
+    },
   },
   ui = {
     -- Fixed core by default: min == max. Raise connector_max_width to allow

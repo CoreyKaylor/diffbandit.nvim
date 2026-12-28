@@ -123,6 +123,8 @@ local function default_background(kind, normal_bg)
     return dark and 0x123D2B or 0xDDF4E6
   elseif kind == "delete" then
     return dark and 0x4A2426 or 0xF8D7DA
+  elseif kind == "move" then
+    return dark and 0x2F2646 or 0xEDE7FB
   end
   return dark and 0x253344 or 0xDDEBFF
 end
@@ -235,9 +237,37 @@ local function apply_diff_variants(config)
   local delete_bg = semantic_background("delete", "DiffDelete", normal_bg, theme)
   local change_bg = semantic_background("change", "DiffChange", normal_bg, theme)
   local text_bg = change_emphasis_background(change_bg, normal_bg, normal_fg, theme)
+  local dark_theme = luminance(normal_bg) < 0.5
+  local move_bg = readable_background((theme.colors or {}).move, normal_bg, 0)
+    or default_background("move", normal_bg)
+  local move_emph = readable_background((theme.colors or {}).move_emphasis, normal_bg, 0)
+    or blend_color(move_bg, dark_theme and 0xA78BFA or 0x5B21B6, dark_theme and 0.34 or 0.22)
+  local move_badge_fg = dark_theme and 0xCBA6F7 or 0x6D28D9
 
   -- Get foreground colors - connector uses normal text
   local connector_fg = normal_fg
+
+  apply_group("DiffBanditMove", {
+    bg = move_bg,
+    fg = "NONE",
+  })
+  apply_group("DiffBanditMoveEmphasis", {
+    bg = move_emph,
+    fg = "NONE",
+  })
+  apply_group("DiffBanditMoveBadge", {
+    fg = move_badge_fg,
+    bg = blend_color(move_bg, move_emph, 0.35),
+    italic = true,
+  })
+  apply_group("DiffBanditConnectorMove", {
+    bg = move_bg,
+    fg = connector_fg,
+  })
+  apply_group("DiffBanditConnectorMoveLine", {
+    fg = move_badge_fg,
+    bg = paint_bg,
+  })
 
   -- Add background only; keep foreground as NONE so default text color is preserved
   apply_group("DiffBanditAdd", {

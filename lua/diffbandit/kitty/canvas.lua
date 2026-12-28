@@ -97,7 +97,7 @@ function M.palette(config)
     end
     return rgb
   end
-  for _, kind in ipairs({ "add", "delete", "change" }) do
+  for _, kind in ipairs({ "add", "delete", "change", "move" }) do
     local cap = kind:sub(1, 1):upper() .. kind:sub(2)
     local fill = encode(hl_rgb("DiffBanditConnector" .. cap, "bg"))
     local border = encode(hl_rgb("DiffBanditConnector" .. cap .. "Line", "fg")) or fill
@@ -577,12 +577,34 @@ function M.paint(host, ctx)
   ensure_image_hl(st)
 
   local t0 = now()
+  local display_moves = {}
+  local raw_moves = (host.detect_moved ~= false) and (host.moves or {}) or {}
+  if #raw_moves > 0 and ctx.left_map and ctx.right_map then
+    for i, m in ipairs(raw_moves) do
+      local ls = ctx.left_map:first_row(m.left.start)
+      local le = ctx.left_map:last_row(m.left.start + m.left.count - 1)
+      local rs = ctx.right_map:first_row(m.right.start)
+      local re = ctx.right_map:last_row(m.right.start + m.right.count - 1)
+      display_moves[i] = {
+        id = m.id,
+        left_hunk = m.left_hunk,
+        right_hunk = m.right_hunk,
+        left = { start = ls, count = math.max(1, le - ls + 1) },
+        right = { start = rs, count = math.max(1, re - rs + 1) },
+      }
+    end
+  end
+  local mb_cfg = (((host.config or {}).diff or {}).moved_blocks) or {}
+  local active_move_id = type(host.active_move_id) == "function" and host:active_move_id() or nil
   local ribbons = curves.ribbons(host:base_paths(), {
     left_topline = ctx.left_topline,
     right_topline = ctx.right_topline,
     rows = layout.rows,
     active_chunk = host.current_chunk,
     mirror = host.mirror_connector_sides == true,
+    moves = display_moves,
+    active_move_id = active_move_id,
+    inactive_move_alpha = tonumber(mb_cfg.inactive_ribbon_alpha) or curves.INACTIVE_MOVE_ALPHA,
   })
   local cell = detect.cell_size(host.config)
   local kitty_cfg = (((host.config or {}).ui or {}).kitty) or {}

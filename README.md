@@ -47,6 +47,19 @@ documents without distorting either one.
   loupe (`i`), default-visual SVG with `x` toggle to XML/Hex, built-in
   zero-dependency PNG/BMP decoding, async CLI fallback (`magick`/`ffmpeg`/
   `sips`/`resvg`/`rsvg-convert`), and optional Rust FFI ABI v3 acceleration.
+- **Moved-Block Detection** (pure LuaJIT + Rust ABI v4): detects exact,
+  indentation-normalized, and fuzzy **moved-with-edits** blocks (highlighting
+  only the tweaked tokens inside moved code), renders subtle translucent
+  inactive / bold active violet Bezier cross-ribbons, inline origin/destination
+  badges (`↳ R:220 (1 edit)`), instant peer jump (`gm`), temporary
+  side-by-side alignment (`gM`), and live toggle (`gzm` / `:DiffBandit move`).
+- **Structured Data & Lockfile Diff (`x` Smart ↔ Raw toggle)**: lockfiles
+  (`Cargo.lock`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`,
+  `uv.lock`, `poetry.lock`, `go.sum`) default to a grouped **Dependency Delta
+  View** (`[MAJOR]` / `[minor]` / `[patch]` / `[+new]` / `⚠ hash/source
+  changed`), while `JSON`/`JSONC`/`TOML`/`YAML`/`CSV`/`TSV` default to raw
+  editable diff and toggle into canonical key-sorted / column-aligned Smart
+  View via `x` or `:DiffBandit structured`.
 - Editable right-side target buffers for file, buffer, and Git worktree diffs,
   with normal Neovim writes, undo, syntax, LSP diagnostics, and completion.
 - Read-only source panes keep filetype-driven syntax highlighting without

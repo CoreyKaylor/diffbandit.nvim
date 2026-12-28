@@ -171,6 +171,10 @@ local function fill_ribbon(buf, w, h, shape, ribbon, ch, color, min_px, line)
   rt, rb = thicken(rt, rb, min_px)
   local dt, db = rt - lt, rb - lb
   local r, g, b = color[1], color[2], color[3]
+  local alpha_scale = math.max(0, math.min(1, tonumber(ribbon.alpha) or 1))
+  if alpha_scale <= 0 then
+    return
+  end
   local tops, bots = {}, {}
   for x = 0, w - 1 do
     local lo, hi = math.huge, -math.huge
@@ -203,7 +207,7 @@ local function fill_ribbon(buf, w, h, shape, ribbon, ch, color, min_px, line)
           end
           cov = cov / SUBSAMPLES
         end
-        blend(buf, (py * w + x) * 4, r, g, b, cov)
+        blend(buf, (py * w + x) * 4, r, g, b, cov * alpha_scale)
       end
     end
   end

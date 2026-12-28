@@ -2,6 +2,7 @@
 -- git source_cache tables are mutated in place by refresh_source_from_editable.
 
 local diff = require("diffbandit.diff")
+local moved = require("diffbandit.diff.moved")
 local view_builder = require("diffbandit.diff.view")
 local connector = require("diffbandit.connector")
 
@@ -23,7 +24,12 @@ local function diff_key(diff_opts, binary)
     return "bin"
   end
   diff_opts = diff_opts or {}
-  return diff_opts.ignore_whitespace and "iw" or "w"
+  local mb = moved.normalize_opts(diff_opts.moved_blocks)
+  local mkey = mb.enabled
+    and string.format("m1:%d:%d:%d:%d:%.2f", mb.min_lines, mb.min_non_trivial,
+      mb.ignore_indent and 1 or 0, mb.detect_fuzzy and 1 or 0, mb.fuzzy_threshold)
+    or "m0"
+  return (diff_opts.ignore_whitespace and "iw" or "w") .. "|" .. mkey
 end
 
 local function digest_source(source)
@@ -196,9 +202,22 @@ function M.get_or_build(sources, config, opts)
   if type(hunks) ~= "table" then
     hunks = {}
   end
+  local moves = {}
+  if not binary then
+    local mb_opts = moved.normalize_opts((config.diff or {}).moved_blocks)
+    if mb_opts.enabled then
+      moves = moved.detect(left_lines, right_lines, hunks, mb_opts, {
+        left_text = sources.left.text,
+        right_text = sources.right.text,
+        ignore_whitespace = (config.diff or {}).ignore_whitespace == true,
+      })
+    end
+  end
   local view = view_builder.build(left_lines, right_lines, hunks, config)
   local model = {
     hunks = hunks,
+    moves = moves,
+    move_index = moved.index(moves),
     view = view,
     diff_key = dkey,
     identity = identity,

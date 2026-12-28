@@ -901,6 +901,62 @@ local SUBCOMMANDS = {
       return {}
     end,
   },
+  move = {
+    desc = "Control moved-block detection (on, off, toggle, jump, align)",
+    run = function(args)
+      local session = diffbandit.active_session and diffbandit.active_session() or nil
+      if not session then
+        nvim.notify_error("no active DiffBandit diff session", "DiffBandit move")
+        return
+      end
+      local action = (args[1] or "toggle"):lower()
+      if action == "on" then
+        session:set_moved_blocks(true)
+      elseif action == "off" then
+        session:set_moved_blocks(false)
+      elseif action == "toggle" then
+        session:toggle_moved_blocks()
+      elseif action == "jump" then
+        session:jump_moved_peer()
+      elseif action == "align" then
+        session:toggle_align_moved()
+      else
+        nvim.notify_error("unknown move action " .. tostring(action) .. " (expected on|off|toggle|jump|align)", "DiffBandit move")
+      end
+    end,
+    complete = function(sub_args, arglead)
+      if #sub_args <= 1 then
+        return filter_prefix({ "on", "off", "toggle", "jump", "align" }, arglead)
+      end
+      return {}
+    end,
+  },
+  structured = {
+    desc = "Toggle Smart structured / lockfile diff view (on, off, toggle)",
+    run = function(args)
+      local session = diffbandit.active_session and diffbandit.active_session() or nil
+      if not session then
+        nvim.notify_error("no active DiffBandit diff session", "DiffBandit structured")
+        return
+      end
+      local action = (args[1] or "toggle"):lower()
+      if action == "on" then
+        session:set_structured_view(true)
+      elseif action == "off" then
+        session:set_structured_view(false)
+      elseif action == "toggle" then
+        session:toggle_structured_view()
+      else
+        nvim.notify_error("unknown structured action " .. tostring(action) .. " (expected on|off|toggle)", "DiffBandit structured")
+      end
+    end,
+    complete = function(sub_args, arglead)
+      if #sub_args <= 1 then
+        return filter_prefix({ "on", "off", "toggle" }, arglead)
+      end
+      return {}
+    end,
+  },
   help = {
     desc = "Show DiffBandit command summary",
     run = function()

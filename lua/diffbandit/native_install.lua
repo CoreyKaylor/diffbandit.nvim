@@ -12,7 +12,7 @@ local M = {}
 
 M.DEFAULT_REPO = "CoreyKaylor/diffbandit"
 M.DEFAULT_VERSION = "v0.2.0"
-M.ABI_VERSION = 3
+M.ABI_VERSION = 4
 M.MIN_ABI_VERSION = 2
 
 local uv = vim.uv or vim.loop

@@ -1254,6 +1254,48 @@ Commands:
   :DiffBandit image [toggle|on|off|side-by-side|swipe|onion|diff|subtract]
 
 ==============================================================================
+MOVED-BLOCK DETECTION                                  *diffbandit-moved-blocks*
+
+DiffBandit detects exact, indentation-normalized, and fuzzy moved-with-edits
+blocks automatically (`diff.moved_blocks.enabled = true`, zero dependencies in
+pure LuaJIT or accelerated via Rust ABI v4).
+
+  - Unchanged lines inside a moved block take `DiffBanditMove`; only tweaked
+    tokens inside a move-with-edits light up with `DiffBanditMoveEmphasis`.
+  - Kitty Bezier cross-ribbons render subtly translucent when inactive and bold
+    when active/focused, alongside inline origin/destination badges
+    (`↳ R:220 (exact)` / `↰ L:40 (1 edit)`).
+
+Controls:
+  gm               Jump between moved block origin (left) and destination (right).
+  gM               Temporarily align the moved block pair side-by-side (press
+                   `gM` or `]c`/`[c` to restore normal scroll alignment).
+  gzm              Toggle moved-block detection live.
+
+Commands:
+  :DiffBandit move [on|off|toggle|jump|align]
+
+==============================================================================
+STRUCTURED DATA & LOCKFILE DIFF                          *diffbandit-structured*
+
+DiffBandit provides a read-only Smart View <-> Raw Diff (`x`) toggle across
+common lockfiles and structured data formats (pure LuaJIT + Rust ABI v4):
+
+  Lockfiles (default Smart View, `x` toggles to raw):
+    Cargo.lock, uv.lock, poetry.lock, package-lock.json, pnpm-lock.yaml,
+    yarn.lock, go.sum — grouped into checksum-only warnings, Major upgrades,
+    Upgraded/Changed, Added, Removed, and Unchanged counts.
+
+  Config / Data (default raw editable diff, `x` toggles to Smart View):
+    .json, .jsonc, .toml, .yaml, .yml — canonical sorted-key diff with
+    reordered-key count and type-change annotations (malformed files or
+    exotic YAML anchors fall back silently to raw diff).
+    .csv, .tsv — aligned column table diff with schema `+col`/`-col` banners.
+
+Commands:
+  :DiffBandit structured [on|off|toggle]
+
+==============================================================================
 MERCURIAL (HG)                                                *diffbandit-hg*
 
 In a Mercurial repository (`.hg` with `hg` on PATH), the diff, commit panel,

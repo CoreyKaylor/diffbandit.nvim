@@ -155,7 +155,7 @@ local LINE_ENDING_LABELS = { lf = "LF", crlf = "CRLF", mixed = "mixed line endin
 
 -- Line endings and a byte order mark are not diffed (lines are compared
 -- without them), so a change of either is named in both headers instead.
-local function format_tags(left, right)
+local function format_tags(left, right, session)
   local left_parts, right_parts = {}, {}
   local image_format = require("diffbandit.image.format")
   if left and left.image_meta then
@@ -167,6 +167,11 @@ local function format_tags(left, right)
     local dims = image_format.format_dims(right.image_meta)
     local sz = right.image_meta.bytes_size and image_format.format_size(right.image_meta.bytes_size) or nil
     right_parts[#right_parts + 1] = sz and (dims .. " · " .. sz) or dims
+  end
+  if session and session.structured_active then
+    right_parts[#right_parts + 1] = "smart: " .. (session.structured_summary or "structured") .. " · x:raw"
+  elseif session and session.structured_available then
+    right_parts[#right_parts + 1] = "x:smart"
   end
   local l, r = left.line_ending, right.line_ending
   if l and r and l ~= r then
@@ -186,7 +191,7 @@ function M.build(session)
   local left = session and session.left or {}
   local right = session and session.right or {}
   local is_git = session and session.file_queue and session.file_queue.kind == "git"
-  local left_tag, right_tag = format_tags(left, right)
+  local left_tag, right_tag = format_tags(left, right, session)
 
   local left_text = table.concat({
     source_ref(left),

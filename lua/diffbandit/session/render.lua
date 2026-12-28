@@ -1710,6 +1710,100 @@ local function render_origin_underlines(self, ctx)
   end
 end
 
+-- Overlay moved-block violet tints, intra-move edited token highlights, and
+-- inline origin/destination badges (`↳ R:220 (exact)` / `↰ L:40 (1 edit)`).
+local function render_moved_blocks(self, ctx)
+  if self.detect_moved == false or not self.moves or #self.moves == 0 then
+    return
+  end
+  local left_n = vim.api.nvim_buf_is_valid(self.left_buf) and vim.api.nvim_buf_line_count(self.left_buf) or 0
+  local right_n = vim.api.nvim_buf_is_valid(self.right_buf) and vim.api.nvim_buf_line_count(self.right_buf) or 0
+
+  for _, m in ipairs(self.moves) do
+    local note = m.exact and (m.indent_only and "indent" or "exact")
+      or (m.edit_count == 1 and "1 edit" or (tostring(m.edit_count) .. " edits"))
+    local inner = m.inner_spans
+
+    -- Left (origin) moved lines
+    local ls, le = m.left.start, m.left.start + m.left.count - 1
+    for line = ls, math.min(le, left_n) do
+      if ctx.left_row_visible(line) and ctx.left_map:fold_at(line) == nil then
+        local row = line - 1
+        pcall(vim.api.nvim_buf_set_extmark, self.left_buf, self.extmark_ns, row, 0, {
+          end_row = row + 1,
+          end_col = 0,
+          hl_group = "DiffBanditMove",
+          hl_eol = true,
+          hl_mode = "combine",
+          priority = 3100,
+        })
+        local spans = inner and inner.left and inner.left[line]
+        if spans then
+          local line_len = #(ctx.left_lines[line] or "")
+          for _, sp in ipairs(spans) do
+            local s0 = math.max(0, (sp[1] or 1) - 1)
+            local e0 = math.min(line_len, sp[2] or line_len)
+            if e0 > s0 then
+              pcall(vim.api.nvim_buf_set_extmark, self.left_buf, self.extmark_ns, row, s0, {
+                end_col = e0,
+                hl_group = "DiffBanditMoveEmphasis",
+                hl_mode = "combine",
+                priority = 8500,
+              })
+            end
+          end
+        end
+        if line == ls then
+          pcall(vim.api.nvim_buf_set_extmark, self.left_buf, self.extmark_ns, row, 0, {
+            virt_text = { { string.format("  ↳ R:%d (%s) ", m.right.start, note), "DiffBanditMoveBadge" } },
+            virt_text_pos = "eol",
+            priority = 9000,
+          })
+        end
+      end
+    end
+
+    -- Right (destination) moved lines
+    local rs, re = m.right.start, m.right.start + m.right.count - 1
+    for line = rs, math.min(re, right_n) do
+      if ctx.right_row_visible(line) and ctx.right_map:fold_at(line) == nil then
+        local row = line - 1
+        pcall(vim.api.nvim_buf_set_extmark, self.right_buf, self.extmark_ns, row, 0, {
+          end_row = row + 1,
+          end_col = 0,
+          hl_group = "DiffBanditMove",
+          hl_eol = true,
+          hl_mode = ctx.right_text_hl_mode,
+          priority = 3100,
+        })
+        local spans = inner and inner.right and inner.right[line]
+        if spans then
+          local line_len = #(ctx.right_lines[line] or "")
+          for _, sp in ipairs(spans) do
+            local s0 = math.max(0, (sp[1] or 1) - 1)
+            local e0 = math.min(line_len, sp[2] or line_len)
+            if e0 > s0 then
+              pcall(vim.api.nvim_buf_set_extmark, self.right_buf, self.extmark_ns, row, s0, {
+                end_col = e0,
+                hl_group = "DiffBanditMoveEmphasis",
+                hl_mode = ctx.right_text_hl_mode,
+                priority = 8500,
+              })
+            end
+          end
+        end
+        if line == rs then
+          pcall(vim.api.nvim_buf_set_extmark, self.right_buf, self.extmark_ns, row, 0, {
+            virt_text = { { string.format("  ↰ L:%d (%s) ", m.left.start, note), "DiffBanditMoveBadge" } },
+            virt_text_pos = "eol",
+            priority = 9000,
+          })
+        end
+      end
+    end
+  end
+end
+
 local function render_route_glyphs(self, ctx)
   -- Render planned connector routes. Each planned route is limited to one
   -- source horizontal, one vertical rail, and one destination horizontal.
@@ -1944,6 +2038,7 @@ function M.render(session)
   render_route_backgrounds(session, ctx)
   render_intraline_spans(session, ctx)
   render_origin_underlines(session, ctx)
+  render_moved_blocks(session, ctx)
   mark("paint_bg", t0)
 
   -- Active-chunk overlay: always clip to the paint window so a huge active
