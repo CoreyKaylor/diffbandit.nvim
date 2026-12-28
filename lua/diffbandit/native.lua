@@ -596,6 +596,195 @@ DbStructuredResult *db_project_structured(
     size_t right_len
 );
 void db_structured_result_free(DbStructuredResult *result);
+
+/* ABI v4: Binary Detection & Hex Dump */
+typedef struct {
+    uint32_t bytes_per_row;
+    uint64_t max_bytes;
+    uint64_t total_bytes;
+    uint8_t  show_ascii;
+    uint8_t  show_offsets;
+    uint8_t  _pad[6];
+} DbHexOptions;
+
+typedef struct {
+    const DbSlice *lines;
+    size_t         lines_len;
+    const DbSlice *display_numbers;
+    size_t         display_numbers_len;
+    const uint8_t *text_ptr;
+    size_t         text_len;
+    uint32_t       display_number_width;
+    uint8_t        truncated;
+    uint8_t        _pad[3];
+    uint64_t       total_bytes;
+    uint64_t       visible_bytes;
+} DbHexDumpResult;
+
+bool db_is_binary(const uint8_t *ptr, size_t len);
+DbHexDumpResult *db_hex_dump(const uint8_t *ptr, size_t len, const DbHexOptions *opts);
+void db_hex_dump_free(DbHexDumpResult *result);
+
+/* ABI v4: Recursive Folder Comparison */
+typedef struct {
+    const DbSlice *include;
+    size_t         include_len;
+    const DbSlice *exclude;
+    size_t         exclude_len;
+    uint8_t        compare_contents;
+    uint8_t        _pad[7];
+} DbFolderOptions;
+
+typedef struct {
+    uint8_t  present;
+    uint8_t  has_error;
+    uint8_t  has_link_target;
+    uint8_t  _pad;
+    uint32_t kind;
+    uint64_t size;
+    int64_t  mtime_secs;
+    uint32_t mtime_nanos;
+    uint32_t _pad2;
+    DbSlice  path;
+    DbSlice  link_target;
+    DbSlice  error;
+} DbFolderSide;
+
+typedef struct {
+    DbSlice      rel;
+    DbSlice      name;
+    DbSlice      parent;
+    uint32_t     depth;
+    uint32_t     kind;
+    uint32_t     direct_status;
+    uint32_t     status;
+    uint32_t     diff_count;
+    uint32_t     pending_count;
+    uint32_t     child_count;
+    uint8_t      sibling_last;
+    uint8_t      _pad[3];
+    DbFolderSide left;
+    DbFolderSide right;
+} DbFolderRow;
+
+typedef struct {
+    const DbFolderRow *rows;
+    size_t             rows_len;
+    uint64_t           left_file_count;
+    uint64_t           right_file_count;
+    DbSlice            error;
+    uint8_t            ok;
+    uint8_t            _pad[7];
+} DbFolderResult;
+
+DbFolderResult *db_folder_compare(
+    const uint8_t *left_ptr,
+    size_t left_len,
+    const uint8_t *right_ptr,
+    size_t right_len,
+    const DbFolderOptions *opts
+);
+void db_folder_result_free(DbFolderResult *result);
+
+/* ABI v4: Unchanged-Line Fold Computation */
+typedef struct {
+    uint32_t id;
+    uint32_t left_start;
+    uint32_t left_end;
+    uint32_t right_start;
+    uint32_t right_end;
+    uint32_t count;
+} DbFoldPair;
+
+typedef struct {
+    const DbFoldPair *pairs;
+    size_t            len;
+} DbFoldPairsResult;
+
+typedef struct {
+    uint32_t id;
+    uint32_t local_start;
+    uint32_t local_end;
+    uint32_t result_start;
+    uint32_t result_end;
+    uint32_t remote_start;
+    uint32_t remote_end;
+    uint32_t count;
+} DbFoldTriple;
+
+typedef struct {
+    const DbFoldTriple *triples;
+    size_t              len;
+} DbFoldTriplesResult;
+
+DbFoldPairsResult *db_compute_fold_pairs(
+    const DbSimpleHunk *hunks,
+    size_t hunks_len,
+    uint32_t left_count,
+    uint32_t right_count,
+    uint32_t context,
+    uint32_t min_lines
+);
+void db_fold_pairs_result_free(DbFoldPairsResult *result);
+
+DbFoldTriplesResult *db_compute_fold_triples(
+    const DbSimpleHunk *left_hunks,
+    size_t left_hunks_len,
+    const DbSimpleHunk *right_hunks,
+    size_t right_hunks_len,
+    uint32_t local_count,
+    uint32_t result_count,
+    uint32_t remote_count,
+    uint32_t context,
+    uint32_t min_lines
+);
+void db_fold_triples_result_free(DbFoldTriplesResult *result);
+
+/* ABI v4: Unified Diff Parser */
+typedef struct {
+    uint32_t left_start;
+    uint32_t left_count;
+    uint32_t right_start;
+    uint32_t right_count;
+    DbSlice  heading;
+    uint32_t left_lines_offset;
+    uint32_t left_lines_len;
+    uint32_t right_lines_offset;
+    uint32_t right_lines_len;
+    uint8_t  left_eol;
+    uint8_t  right_eol;
+    uint8_t  _pad[2];
+} DbUnifiedHunk;
+
+typedef struct {
+    uint32_t kind;
+    uint32_t status;
+    DbSlice  old_path;
+    DbSlice  new_path;
+    DbSlice  old_mode;
+    DbSlice  new_mode;
+    DbSlice  binary_notice;
+    uint32_t lines_offset;
+    uint32_t lines_len;
+    uint32_t hunks_offset;
+    uint32_t hunks_len;
+    uint8_t  binary;
+    uint8_t  has_similarity;
+    uint8_t  similarity;
+    uint8_t  _pad;
+} DbUnifiedBlock;
+
+typedef struct {
+    const DbUnifiedBlock *blocks;
+    size_t                blocks_len;
+    const DbUnifiedHunk  *hunks;
+    size_t                hunks_len;
+    const DbSlice        *lines;
+    size_t                lines_len;
+} DbUnifiedResult;
+
+DbUnifiedResult *db_parse_unified_diff(const uint8_t *ptr, size_t len);
+void db_unified_result_free(DbUnifiedResult *result);
 ]])
   cdef_installed = true
 end
@@ -1333,7 +1522,7 @@ local function build_api(ffi, lib, abi)
     end
   end
 
-  if (abi_version or 2) >= 4 then
+  if (abi or 0) >= 4 then
     function api.detect_moved_blocks(left_text, right_text, ignore_whitespace, opts)
       left_text = left_text or ""
       right_text = right_text or ""
@@ -1422,6 +1611,346 @@ local function build_api(ffi, lib, abi)
       }
       lib.db_structured_result_free(res)
       return out
+    end
+
+    local function has_sym(name)
+      local ok = pcall(function()
+        return lib[name]
+      end)
+      return ok
+    end
+
+    local function read_slice(s)
+      if s.len == 0 or s.ptr == nil then
+        return nil
+      end
+      return ffi.string(s.ptr, s.len)
+    end
+
+    if has_sym("db_is_binary") and has_sym("db_hex_dump") then
+      function api.is_binary(text)
+        if not text or #text == 0 then
+          return false
+        end
+        return lib.db_is_binary(text, #text)
+      end
+
+      function api.hex_dump(text, opts)
+        text = text or ""
+        opts = opts or {}
+        local co = ffi.new("DbHexOptions")
+        co.bytes_per_row = tonumber(opts.bytes_per_row) or 16
+        if opts.max_bytes == nil then
+          co.max_bytes = 0xFFFFFFFFFFFFFFFFULL
+        else
+          co.max_bytes = tonumber(opts.max_bytes) or 0
+        end
+        co.total_bytes = tonumber(opts.total_bytes) or 0
+        co.show_ascii = opts.show_ascii == false and 0 or 1
+        co.show_offsets = opts.show_offsets == false and 0 or 1
+        local res = lib.db_hex_dump(text, #text, co)
+        if res == nil then
+          return nil
+        end
+        local lines = {}
+        local lcount = tonumber(res.lines_len)
+        for i = 0, lcount - 1 do
+          local s = res.lines[i]
+          lines[i + 1] = s.len > 0 and ffi.string(s.ptr, s.len) or ""
+        end
+        local out = {
+          lines = lines,
+          text = res.text_len > 0 and ffi.string(res.text_ptr, res.text_len) or "",
+          total_bytes = tonumber(res.total_bytes),
+          visible_bytes = tonumber(res.visible_bytes),
+          truncated = res.truncated ~= 0,
+        }
+        if opts.show_offsets ~= false then
+          local nums = {}
+          local ncount = tonumber(res.display_numbers_len)
+          for i = 0, ncount - 1 do
+            local s = res.display_numbers[i]
+            nums[i + 1] = s.len > 0 and ffi.string(s.ptr, s.len) or ""
+          end
+          out.display_numbers = nums
+          out.display_number_width = tonumber(res.display_number_width)
+        end
+        lib.db_hex_dump_free(res)
+        return out
+      end
+    end
+
+    if has_sym("db_folder_compare") then
+      local FOLDER_KINDS = { [0] = "file", [1] = "directory", [2] = "link", [3] = "unknown" }
+      local FOLDER_STATUSES = {
+        [0] = "same",
+        [1] = "pending",
+        [2] = "different",
+        [3] = "type_mismatch",
+        [4] = "left_only",
+        [5] = "right_only",
+        [6] = "error",
+      }
+
+      local function unpack_folder_side(side, rel)
+        if side.present == 0 then
+          return nil
+        end
+        local kind = FOLDER_KINDS[tonumber(side.kind)] or "unknown"
+        local err = side.has_error ~= 0 and read_slice(side.error) or nil
+        return {
+          rel = rel,
+          path = read_slice(side.path) or "",
+          kind = kind,
+          link_target = side.has_link_target ~= 0 and read_slice(side.link_target) or nil,
+          error = err,
+          stat = {
+            type = kind,
+            size = tonumber(side.size),
+            mtime = {
+              sec = tonumber(side.mtime_secs),
+              nsec = tonumber(side.mtime_nanos),
+            },
+          },
+        }
+      end
+
+      function api.folder_compare(left_root, right_root, opts)
+        left_root = left_root or ""
+        right_root = right_root or ""
+        opts = opts or {}
+        local co = ffi.new("DbFolderOptions")
+        local inc_arr, inc_len = pack_slices(opts.include)
+        local exc_arr, exc_len = pack_slices(opts.exclude)
+        co.include = inc_arr
+        co.include_len = inc_len
+        co.exclude = exc_arr
+        co.exclude_len = exc_len
+        co.compare_contents = opts.compare_contents == false and 0 or 1
+
+        local res = lib.db_folder_compare(left_root, #left_root, right_root, #right_root, co)
+        if res == nil then
+          return nil, "db_folder_compare returned null"
+        end
+        if res.ok == 0 then
+          local err = read_slice(res.error) or "folder compare failed"
+          lib.db_folder_result_free(res)
+          return nil, err
+        end
+        local rows = {}
+        local by_rel = {}
+        local left_entries = {}
+        local right_entries = {}
+        local rcount = tonumber(res.rows_len)
+        for i = 0, rcount - 1 do
+          local r = res.rows[i]
+          local rel = read_slice(r.rel) or ""
+          local left = unpack_folder_side(r.left, rel)
+          local right = unpack_folder_side(r.right, rel)
+          if left then
+            left_entries[rel] = left
+          end
+          if right then
+            right_entries[rel] = right
+          end
+          local row = {
+            rel = rel,
+            name = read_slice(r.name) or "",
+            depth = tonumber(r.depth),
+            parent = read_slice(r.parent),
+            left = left,
+            right = right,
+            kind = FOLDER_KINDS[tonumber(r.kind)] or "unknown",
+            direct_status = FOLDER_STATUSES[tonumber(r.direct_status)] or "same",
+            status = FOLDER_STATUSES[tonumber(r.status)] or "same",
+            diff_count = tonumber(r.diff_count),
+            pending_count = tonumber(r.pending_count),
+            child_count = tonumber(r.child_count),
+            sibling_last = r.sibling_last ~= 0,
+          }
+          rows[i + 1] = row
+          by_rel[rel] = row
+        end
+        local out = {
+          rows = rows,
+          by_rel = by_rel,
+          left_entries = left_entries,
+          right_entries = right_entries,
+          left_file_count = tonumber(res.left_file_count),
+          right_file_count = tonumber(res.right_file_count),
+        }
+        lib.db_folder_result_free(res)
+        return out, nil
+      end
+    end
+
+    if has_sym("db_compute_fold_pairs") and has_sym("db_compute_fold_triples") then
+      local function pack_simple_hunks(hunks, swap_sides)
+        local KIND_CODE = { add = 0, delete = 1, change = 2 }
+        local n = #(hunks or {})
+        local arr = n > 0 and ffi.new("DbSimpleHunk[?]", n) or nil
+        for i = 1, n do
+          local h = hunks[i]
+          local l = h.left or {}
+          local r = h.right or {}
+          local k = h.type or h.kind
+          if swap_sides then
+            l, r = r, l
+            if k == "add" then
+              k = "delete"
+            elseif k == "delete" then
+              k = "add"
+            end
+          end
+          arr[i - 1].index = h.index or i
+          arr[i - 1].kind = KIND_CODE[k] or 2
+          arr[i - 1].left_start = l.start or 0
+          arr[i - 1].left_count = l.count or 0
+          arr[i - 1].right_start = r.start or 0
+          arr[i - 1].right_count = r.count or 0
+        end
+        return arr, n
+      end
+
+      function api.compute_fold_pairs(hunks, left_count, right_count, opts)
+        opts = opts or {}
+        local arr, n = pack_simple_hunks(hunks, false)
+        local context = math.max(0, math.floor(tonumber(opts.context) or 3))
+        local min_lines = math.max(2, math.floor(tonumber(opts.min_lines) or 3))
+        local res = lib.db_compute_fold_pairs(arr, n, left_count or 0, right_count or 0, context, min_lines)
+        if res == nil then
+          return nil
+        end
+        local out = {}
+        local count = tonumber(res.len)
+        for i = 0, count - 1 do
+          local p = res.pairs[i]
+          out[i + 1] = {
+            id = tonumber(p.id),
+            left = { start = tonumber(p.left_start), finish = tonumber(p.left_end) },
+            right = { start = tonumber(p.right_start), finish = tonumber(p.right_end) },
+            count = tonumber(p.count),
+          }
+        end
+        lib.db_fold_pairs_result_free(res)
+        return out
+      end
+
+      function api.compute_fold_triples(local_hunks, remote_hunks, local_count, result_count, remote_count, opts)
+        opts = opts or {}
+        -- `local_result_view` maps left=local, right=result (matches Rust).
+        -- `result_remote_view` in Lua maps left=remote, right=result -> swap to RESULT(left) vs REMOTE(right).
+        local larr, ln = pack_simple_hunks(local_hunks, false)
+        local rarr, rn = pack_simple_hunks(remote_hunks, true)
+        local context = math.max(0, math.floor(tonumber(opts.context) or 3))
+        local min_lines = math.max(2, math.floor(tonumber(opts.min_lines) or 3))
+        local res = lib.db_compute_fold_triples(
+          larr,
+          ln,
+          rarr,
+          rn,
+          local_count or 0,
+          result_count or 0,
+          remote_count or 0,
+          context,
+          min_lines
+        )
+        if res == nil then
+          return nil
+        end
+        local out = {}
+        local count = tonumber(res.len)
+        for i = 0, count - 1 do
+          local t = res.triples[i]
+          out[i + 1] = {
+            id = tonumber(t.id),
+            ["local"] = { start = tonumber(t.local_start), finish = tonumber(t.local_end) },
+            result = { start = tonumber(t.result_start), finish = tonumber(t.result_end) },
+            remote = { start = tonumber(t.remote_start), finish = tonumber(t.remote_end) },
+            count = tonumber(t.count),
+          }
+        end
+        lib.db_fold_triples_result_free(res)
+        return out
+      end
+    end
+
+    if has_sym("db_parse_unified_diff") then
+      local UNIFIED_STATUS = {
+        [0] = "modified",
+        [1] = "added",
+        [2] = "deleted",
+        [3] = "renamed",
+        [4] = "copied",
+      }
+
+      function api.parse_unified_diff(input)
+        input = input or ""
+        local res = lib.db_parse_unified_diff(input, #input)
+        if res == nil then
+          return nil
+        end
+        local function read_lines(off, len)
+          local out = {}
+          for j = 0, len - 1 do
+            local s = res.lines[off + j]
+            out[j + 1] = s.len > 0 and ffi.string(s.ptr, s.len) or ""
+          end
+          return out
+        end
+        local blocks = {}
+        local bcount = tonumber(res.blocks_len)
+        for i = 0, bcount - 1 do
+          local b = res.blocks[i]
+          local k = tonumber(b.kind)
+          if k == 0 then
+            blocks[i + 1] = {
+              kind = "preamble",
+              lines = read_lines(tonumber(b.lines_offset), tonumber(b.lines_len)),
+            }
+          elseif k == 2 then
+            blocks[i + 1] = {
+              kind = "raw_file",
+              header = read_slice(b.old_path) or "",
+              path = read_slice(b.new_path) or "",
+              lines = read_lines(tonumber(b.lines_offset), tonumber(b.lines_len)),
+            }
+          else
+            local hunks = {}
+            local hoff = tonumber(b.hunks_offset)
+            local hlen = tonumber(b.hunks_len)
+            for j = 0, hlen - 1 do
+              local h = res.hunks[hoff + j]
+              hunks[j + 1] = {
+                left_start = tonumber(h.left_start),
+                left_count = tonumber(h.left_count),
+                right_start = tonumber(h.right_start),
+                right_count = tonumber(h.right_count),
+                heading = read_slice(h.heading),
+                left_lines = read_lines(tonumber(h.left_lines_offset), tonumber(h.left_lines_len)),
+                right_lines = read_lines(tonumber(h.right_lines_offset), tonumber(h.right_lines_len)),
+                left_eol = h.left_eol ~= 0,
+                right_eol = h.right_eol ~= 0,
+              }
+            end
+            blocks[i + 1] = {
+              kind = "file",
+              old_path = read_slice(b.old_path),
+              new_path = read_slice(b.new_path),
+              status = UNIFIED_STATUS[tonumber(b.status)] or "modified",
+              old_mode = read_slice(b.old_mode),
+              new_mode = read_slice(b.new_mode),
+              similarity = b.has_similarity ~= 0 and tonumber(b.similarity) or nil,
+              binary = b.binary ~= 0,
+              binary_notice = read_slice(b.binary_notice),
+              meta = {},
+              hunks = hunks,
+            }
+          end
+        end
+        lib.db_unified_result_free(res)
+        return blocks
+      end
     end
   end
 
@@ -1542,9 +2071,13 @@ function M.status()
     disabled = disabled(),
     path = cached_path,
     abi_version = cached_abi or ABI_VERSION,
-    image_native = (cached_abi or 0) >= 3,
-    moved_native = (cached_abi or 0) >= 4,
-    structured_native = (cached_abi or 0) >= 4,
+    image_native = cached_api ~= nil and cached_api.image_decode_bytes ~= nil,
+    moved_native = cached_api ~= nil and cached_api.detect_moved_blocks ~= nil,
+    structured_native = cached_api ~= nil and cached_api.project_structured ~= nil,
+    hex_native = cached_api ~= nil and cached_api.hex_dump ~= nil,
+    folder_native = cached_api ~= nil and cached_api.folder_compare ~= nil,
+    fold_native = cached_api ~= nil and cached_api.compute_fold_pairs ~= nil,
+    unified_native = cached_api ~= nil and cached_api.parse_unified_diff ~= nil,
     default_version = installer.DEFAULT_VERSION,
     target = target_info and target_info.target or nil,
     target_err = target_err,

@@ -1,3 +1,5 @@
+local native = require("diffbandit.native")
+
 local M = {}
 
 local function byte_at(text, index)
@@ -18,6 +20,10 @@ end
 function M.is_binary(text)
   if not text or text == "" then
     return false
+  end
+  local n = native.get()
+  if n and n.is_binary then
+    return n.is_binary(text)
   end
   if text:find("%z") then
     return true
@@ -60,6 +66,13 @@ end
 function M.dump(text, opts)
   opts = opts or {}
   text = text or ""
+  local n = native.get()
+  if n and n.hex_dump then
+    local res = n.hex_dump(text, opts)
+    if res then
+      return res
+    end
+  end
   local bytes_per_row = tonumber(opts.bytes_per_row) or 16
   if bytes_per_row < 1 then
     bytes_per_row = 16

@@ -429,10 +429,18 @@ function Session:owned_windows()
   local panel = self.panel or {}
   local wins = {}
   for _, win in ipairs({
-    self.left_overview_win, self.left_win, self.left_num_win, self.connector_win,
-    self.right_num_win, self.right_win, self.right_overview_win,
-    self.left_header_win, self.center_header_win, self.right_header_win,
-    panel.nav_win, panel.commit_win,
+    self.left_overview_win or false,
+    self.left_win or false,
+    self.left_num_win or false,
+    self.connector_win or false,
+    self.right_num_win or false,
+    self.right_win or false,
+    self.right_overview_win or false,
+    self.left_header_win or false,
+    self.center_header_win or false,
+    self.right_header_win or false,
+    panel.nav_win or false,
+    panel.commit_win or false,
   }) do
     if win then
       wins[#wins + 1] = win

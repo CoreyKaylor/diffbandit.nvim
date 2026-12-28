@@ -1,8 +1,33 @@
 local text = require("diffbandit.util.text")
+local native = require("diffbandit.native")
 
 local uv = vim.uv or vim.loop
 
 local M = {}
+
+local function has_lua_pattern_magic(list)
+  for _, pat in ipairs(list or {}) do
+    if type(pat) == "string" and pat:find("[%^%$%(%)%%%.%[%]%*%+%-%?]") then
+      return true
+    end
+  end
+  return false
+end
+
+--- Fast native folder scan + exact streaming byte comparison via
+--- `libdiffbandit_ffi` when available. Returns `nil` when native is disabled
+--- or filters use Lua pattern metacharacters (caller falls back to pure Lua).
+function M.compare_native(left_root, right_root, opts)
+  opts = opts or {}
+  local n = native.get()
+  if not (n and n.folder_compare) then
+    return nil
+  end
+  if has_lua_pattern_magic(opts.include) or has_lua_pattern_magic(opts.exclude) then
+    return nil
+  end
+  return n.folder_compare(left_root, right_root, opts)
+end
 
 function M.parse_md5sum_z(output)
   local digests = {}

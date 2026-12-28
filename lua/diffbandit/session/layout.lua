@@ -197,24 +197,29 @@ local function create_buffers(session)
     })
   end
 
-  for _, buf in ipairs({
-    left_overview_buf,
-    right_overview_buf,
+  local helper_bufs = {
     left_num_buf,
     connector_buf,
     right_num_buf,
-    left_header_buf,
-    center_header_buf,
-    right_header_buf,
+  }
+  for _, extra in ipairs({
+    left_overview_buf or false,
+    right_overview_buf or false,
+    left_header_buf or false,
+    center_header_buf or false,
+    right_header_buf or false,
   }) do
-    if buf then
-      set_buffer_options(buf, {
-        buftype = "nofile",
-        swapfile = false,
-        modifiable = false,
-      })
-      smooth_scroll.disable_chrome(buf)
+    if extra then
+      helper_bufs[#helper_bufs + 1] = extra
     end
+  end
+  for _, buf in ipairs(helper_bufs) do
+    set_buffer_options(buf, {
+      buftype = "nofile",
+      swapfile = false,
+      modifiable = false,
+    })
+    smooth_scroll.disable_chrome(buf)
   end
 
   if panel_nav_buf then
@@ -353,17 +358,28 @@ end
 -- back on desyncs the pane's screen rows from its unwrappable gutters,
 -- and folds undo ]c alignment. Re-apply after every right-buffer swap.
 -- The windows whose rows line up under a winbar (see util/winbar).
+local function compact_list(...)
+  local out = {}
+  for i = 1, select("#", ...) do
+    local v = select(i, ...)
+    if v then
+      out[#out + 1] = v
+    end
+  end
+  return out
+end
+
 local function winbar_spec(session)
   return {
-    content = { session.left_win, session.right_win },
-    gutters = {
+    content = compact_list(session.left_win, session.right_win),
+    gutters = compact_list(
       session.left_overview_win,
       session.left_num_win,
       session.connector_win,
       session.right_num_win,
-      session.right_overview_win,
-    },
-    headers = { session.left_header_win, session.center_header_win, session.right_header_win },
+      session.right_overview_win
+    ),
+    headers = compact_list(session.left_header_win, session.center_header_win, session.right_header_win),
   }
 end
 
@@ -543,21 +559,15 @@ function M.resize(session)
     end
   end
 
-  local windows = {
+  local valid_windows = compact_list(
     session.left_overview_win,
     session.left_win,
     session.left_num_win,
     session.connector_win,
     session.right_num_win,
     session.right_win,
-    session.right_overview_win,
-  }
-  local valid_windows = {}
-  for _, win in ipairs(windows) do
-    if win then
-      valid_windows[#valid_windows + 1] = win
-    end
-  end
+    session.right_overview_win
+  )
   for _, win in ipairs(valid_windows) do
     if not vim.api.nvim_win_is_valid(win) then
       return

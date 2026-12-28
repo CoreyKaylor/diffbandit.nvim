@@ -1,7 +1,7 @@
 -- Cross-platform live smoke test for `:DiffBanditInstallNative` / `native_install.lua`.
 --
 -- Downloads the pinned prebuilt `libdiffbandit_ffi` release archive from GitHub
--- Releases, verifies SHA-256 and C ABI v3, exercises core `diffbandit.engine`
+-- Releases, verifies SHA-256 and C ABI v4, exercises core `diffbandit.engine`
 -- calls through the loaded native binary, checks idempotent re-install, and
 -- verifies `uninstall()` reverts cleanly to pure Lua.
 --
@@ -34,7 +34,7 @@ local function cleanup()
   pcall(vim.fn.delete, dest, "rf")
 end
 
--- 1. Fresh download + SHA-256 + ABI v3 verification + install.
+-- 1. Fresh download + SHA-256 + ABI v4 verification + install.
 local res, err = diffbandit.install_native({ dest_dir = dest })
 if not res then
   cleanup()
@@ -51,7 +51,14 @@ check(native.backend() == "rust", "expected backend 'rust', got " .. tostring(na
 check(native.path() == res.path, "expected path " .. tostring(res.path) .. ", got " .. tostring(native.path()))
 
 local st = diffbandit.native_status()
-check(st.available == true and st.backend == "rust" and st.abi_version == 3, "native_status mismatch")
+check(st.available == true and st.backend == "rust" and st.abi_version == 4, "native_status mismatch")
+check(st.image_native == true, "expected image_native == true")
+check(st.moved_native == true, "expected moved_native == true")
+check(st.structured_native == true, "expected structured_native == true")
+check(st.hex_native == true, "expected hex_native == true")
+check(st.folder_native == true, "expected folder_native == true")
+check(st.fold_native == true, "expected fold_native == true")
+check(st.unified_native == true, "expected unified_native == true")
 
 -- 3. Exercise core engine functions through the native FFI binary.
 local ranges = engine.compare_lines({ "alpha", "beta", "gamma" }, { "alpha", "BETA", "gamma", "delta" })

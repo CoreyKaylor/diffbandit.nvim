@@ -6,6 +6,7 @@
 -- state across sibling panes so every pane keeps identical screen-row height.
 local config_mod = require("diffbandit.config")
 local layout = require("diffbandit.util.layout")
+local native = require("diffbandit.native")
 local smooth_scroll = require("diffbandit.util.smooth_scroll")
 local ui = require("diffbandit.util.ui")
 
@@ -54,6 +55,17 @@ function M.compute_pairs(view, opts)
   local right_count = tonumber(opts.right_count) or #(view.right or {})
   if left_count < min_lines or right_count < min_lines then
     return {}
+  end
+
+  local n = native.get()
+  if n and n.compute_fold_pairs then
+    local pairs_res = n.compute_fold_pairs(view.chunks, left_count, right_count, {
+      context = context,
+      min_lines = min_lines,
+    })
+    if pairs_res then
+      return pairs_res
+    end
   end
 
   local groups = {}
@@ -124,6 +136,21 @@ function M.compute_triples(local_result_view, result_remote_view, opts)
   local remote_count = tonumber(opts.remote_count) or #(result_remote_view.left or {})
   if local_count < min_lines or result_count < min_lines or remote_count < min_lines then
     return {}
+  end
+
+  local n = native.get()
+  if n and n.compute_fold_triples then
+    local triples_res = n.compute_fold_triples(
+      local_result_view.chunks,
+      result_remote_view.chunks,
+      local_count,
+      result_count,
+      remote_count,
+      { context = context, min_lines = min_lines }
+    )
+    if triples_res then
+      return triples_res
+    end
   end
 
   local local_ctx = {}

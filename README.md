@@ -1246,12 +1246,12 @@ layout.
 
 Install or inspect the optional prebuilt native library at any time:
 
-- `:DiffBandit native install` — downloads the compact (`~180–275 KB`) prebuilt
+- `:DiffBandit native install` — downloads the compact (`~436–505 KB`) prebuilt
   `libdiffbandit_ffi` archive for your platform from GitHub Releases, verifies
   its SHA-256 checksum and C ABI version, and installs it into `<plugin>/lib/`
   (or `stdpath("data")/diffbandit/lib/` if the plugin directory is read-only).
   Pass `--force` (or `:DiffBandit! native install`) to force reinstall, a tag
-  name (e.g. `v0.2.0`), or `--source` to compile from a local/sibling
+  name (e.g. `v0.3.0`), or `--source` to compile from a local/sibling
   `diffbandit` checkout with `cargo`.
 - `:DiffBandit native status` — shows the active backend (`rust` or `lua`),
   resolved library path, and ABI version.

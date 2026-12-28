@@ -10,6 +10,8 @@
 -- Hunk line counts from `@@ -l,lc +r,rc @@` are tracked so deleted lines that
 -- happen to start with `--- ` or `diff --git ` are never misread as headers.
 
+local native = require("diffbandit.native")
+
 local M = {}
 
 --- Strip ANSI SGR / CSI / OSC escape sequences from a string.
@@ -171,6 +173,16 @@ end
 
 --- Parse unified diff text into an ordered list of blocks.
 function M.parse(input)
+  if type(input) ~= "string" or input == "" then
+    return {}
+  end
+  local n = native.get()
+  if n and n.parse_unified_diff then
+    local res = n.parse_unified_diff(input)
+    if res then
+      return res
+    end
+  end
   local raw_lines = split_lines(input)
   local clean_lines = {}
   for i = 1, #raw_lines do

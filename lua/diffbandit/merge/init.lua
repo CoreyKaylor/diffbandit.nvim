@@ -779,9 +779,15 @@ end
 function Merge:body_windows()
   local wins = {}
   for _, win in ipairs({
-    self.local_win, self.local_num_win, self.local_result_connector_win,
-    self.result_left_num_win, self.result_win, self.result_right_num_win,
-    self.result_remote_connector_win, self.remote_num_win, self.remote_win,
+    self.local_win or false,
+    self.local_num_win or false,
+    self.local_result_connector_win or false,
+    self.result_left_num_win or false,
+    self.result_win or false,
+    self.result_right_num_win or false,
+    self.result_remote_connector_win or false,
+    self.remote_num_win or false,
+    self.remote_win or false,
   }) do
     if win and vim.api.nvim_win_is_valid(win) then
       wins[#wins + 1] = win
@@ -796,8 +802,11 @@ function Merge:owned_windows()
   local wins = self:body_windows()
   local panel = self.panel or {}
   for _, win in ipairs({
-    self.local_header_win, self.result_header_win, self.remote_header_win,
-    panel.nav_win, panel.commit_win,
+    self.local_header_win or false,
+    self.result_header_win or false,
+    self.remote_header_win or false,
+    panel.nav_win or false,
+    panel.commit_win or false,
   }) do
     if win and vim.api.nvim_win_is_valid(win) then
       wins[#wins + 1] = win

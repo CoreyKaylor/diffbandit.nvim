@@ -530,6 +530,31 @@ function Folder:refresh()
     local exclude = vim.list_extend(vim.deepcopy(filters.exclude or {}), self.hide_patterns)
     filters = vim.tbl_extend("force", {}, filters, { exclude = exclude })
   end
+  local cmp_cfg = compare_config(self)
+  local backend_req = cmp_cfg.backend or "auto"
+  local use_native = backend_req == "auto" or backend_req == "native"
+  local native_res = use_native
+      and folder_model.compare_native(self.left_root, self.right_root, {
+        include = filters.include,
+        exclude = filters.exclude,
+        compare_contents = true,
+      })
+    or nil
+  if native_res then
+    self.left_entries = native_res.left_entries
+    self.right_entries = native_res.right_entries
+    self.rows = native_res.rows
+    self.rows_by_rel = native_res.by_rel
+    for _, row in ipairs(self.rows or {}) do
+      if row.kind == "directory" and self.expanded[row.rel] == nil then
+        self.expanded[row.rel] = true
+      end
+      row.expanded = self.expanded[row.rel] ~= false
+    end
+    self:build_visible_rows()
+    self:render()
+    return true
+  end
   self.left_entries = folder_model.scan_tree(self.left_root, filters)
   self.right_entries = folder_model.scan_tree(self.right_root, filters)
   self.rows, self.rows_by_rel = folder_model.build_rows(self.left_entries, self.right_entries)
