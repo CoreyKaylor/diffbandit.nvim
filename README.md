@@ -1387,7 +1387,7 @@ A terminal is a different medium — fixed cells, no freeform canvas — but the
 goal has been to keep as much of that behavior as the medium allows,
 not to flatten it into a traditional unified or forced-alignment view.
 
-See [Diff matching](#diff-matching) for the technical mapping to the upstream
+See [Diff matching](#diff-matching--optional-native-rust-core) for the technical mapping to the upstream
 engine.
 
 ## License
