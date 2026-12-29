@@ -392,6 +392,7 @@ local HELP_SECTIONS = {
       { ":[range]DiffBandit hunk apply-left|apply-right", "Apply hunk (or range) to opposite side" },
       { ":DiffBandit hunk apply-left-others|apply-right-others", "Apply to every hunk except the current one" },
       { ":DiffBandit fold [on|off|toggle|N]", "Toggle or configure unchanged-line folding (N context lines)" },
+      { ":DiffBandit review [comment|suggest|inbox|export|copy|clear]", "Leave and export local diff review comments (Markdown/Compact/JSON)" },
       { ":DiffBandit image [mode|toggle|on|off]", "Toggle visual image diff or switch mode (side-by-side, swipe, onion, diff, subtract)" },
       { ":DiffBandit undo", "Undo the last DiffBandit action for the current file" },
     },
@@ -800,6 +801,39 @@ local SUBCOMMANDS = {
     complete = function(sub_args, arglead)
       if #sub_args <= 1 then
         return filter_prefix({ "on", "off", "toggle" }, arglead)
+      end
+      return {}
+    end,
+  },
+  review = {
+    desc = "Add, inspect, or export local diff review comments",
+    run = function(args, opts)
+      local action = args[1] or "export"
+      local range = (opts and opts.range and opts.range > 0) and { opts.line1, opts.line2 } or nil
+      if action == "comment" then
+        diffbandit.review_comment(range)
+      elseif action == "suggest" then
+        diffbandit.review_suggest(range)
+      elseif action == "inbox" then
+        diffbandit.review_inbox()
+      elseif action == "export" then
+        diffbandit.review_export()
+      elseif action == "copy" then
+        diffbandit.review_copy(args[2])
+      elseif action == "clear" then
+        diffbandit.review_clear()
+      else
+        nvim.notify_error(
+          string.format("unknown review action %q (expected comment, suggest, inbox, export, copy, or clear)", action),
+          "DiffBandit review"
+        )
+      end
+    end,
+    complete = function(sub_args, arglead)
+      if #sub_args <= 1 then
+        return filter_prefix({ "comment", "suggest", "inbox", "export", "copy", "clear" }, arglead)
+      elseif sub_args[1] == "copy" and #sub_args == 2 then
+        return filter_prefix({ "markdown", "compact", "json" }, arglead)
       end
       return {}
     end,

@@ -1483,7 +1483,7 @@ function PrReview:open_submit_modal()
     editable = true,
     height = 12,
     filetype = "markdown",
-    footer = "Ctrl-s: submit atomically · Tab / 1-3 (normal): event · " .. cancel_hint .. " (normal): cancel",
+    footer = "Ctrl-s: submit · Ctrl-y: copy · Tab/1-3 (normal): event · " .. cancel_hint .. " (normal): cancel",
   })
 
   local function update_title()
@@ -1533,6 +1533,26 @@ function PrReview:open_submit_modal()
 
   for _, mode in ipairs({ "n", "i" }) do
     vim.keymap.set(mode, "<C-s>", do_submit, { buffer = buf, nowait = true, silent = true })
+    vim.keymap.set(mode, "<C-y>", function()
+      save_body_state()
+      local review_mod = require("diffbandit.review")
+      local text = review_mod.format_staged_pr_review(self.details.number, self.staged, "markdown")
+      if vim.trim(text) == "" then
+        nvim.notify_warn("No staged PR comments or summary to copy", "DiffBandit pr")
+        return
+      end
+      local ok = pcall(vim.fn.setreg, "+", text)
+      pcall(vim.fn.setreg, '"', text)
+      nvim.notify_info(
+        string.format(
+          "Copied %d staged PR comment%s to register %s",
+          #self.staged.comments,
+          #self.staged.comments == 1 and "" or "s",
+          ok and "+" or '"'
+        ),
+        "DiffBandit pr"
+      )
+    end, { buffer = buf, nowait = true, silent = true })
   end
   vim.keymap.set("n", "<Tab>", function()
     event_idx = (event_idx % #events) + 1
@@ -1689,6 +1709,7 @@ end
 
 function PrReview:attach(session)
   self.session = session
+  session.local_review = nil
   session.pr_review = self
   session.before_close = function()
     return self:confirm_close()

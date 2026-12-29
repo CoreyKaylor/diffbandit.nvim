@@ -30,6 +30,7 @@ local smooth_scroll = require("diffbandit.util.smooth_scroll")
 local open_file = require("diffbandit.session.open_file")
 local events = require("diffbandit.events")
 local diff_fold = require("diffbandit.diff.fold")
+local local_review_mod = require("diffbandit.review")
 local session_render = require("diffbandit.session.render")
 local image_mod = require("diffbandit.image")
 
@@ -347,6 +348,10 @@ function Session.start(sources, config, opts)
     end,
   })
 
+  local is_pr_queue = self.file_queue and self.file_queue.opts and self.file_queue.opts.review_kind == "pr"
+  if not self.pr_review and not is_pr_queue then
+    local_review_mod.attach(self)
+  end
   self:open_layout()
   if self.panel_enabled then
     panel_mod.attach(self, {
@@ -367,6 +372,9 @@ function Session.start(sources, config, opts)
   self:render()
   self:setup_autocmds()
   self:setup_keymaps()
+  if self.local_review and not self.pr_review then
+    self.local_review:paint_inline_comments()
+  end
   if self.file_queue and #(self.file_queue.entries or {}) > 1 then
     -- Warm the next files right after first paint so the very first `j` or `]f`
     -- is already a cache hit.
@@ -1202,6 +1210,8 @@ function Session:setup_keymaps()
   end
   if self.pr_review and type(self.pr_review.bind_diff_keys) == "function" then
     self.pr_review:bind_diff_keys(self)
+  elseif self.local_review and type(self.local_review.bind_diff_keys) == "function" then
+    self.local_review:bind_diff_keys(self)
   end
   if self.image_diff then
     self.image_diff:bind_keymaps({ self.left_buf, self.right_buf }, function(mode, buf, lhs, rhs, map_opts)
@@ -1868,7 +1878,7 @@ function Session:clear_buffer_paint_namespaces(buf)
   if not (buf and vim.api.nvim_buf_is_valid(buf)) then
     return
   end
-  for _, ns in ipairs({ self.ns, self.active_ns, self.extmark_ns, self.path_ns }) do
+  for _, ns in ipairs({ self.ns, self.active_ns, self.extmark_ns, self.path_ns, local_review_mod.NS }) do
     if ns then
       pcall(vim.api.nvim_buf_clear_namespace, buf, ns, 0, -1)
     end
@@ -2725,6 +2735,9 @@ function Session:sync_emitted_file(next_entry)
     return
   end
   self.last_emitted_file = entry_identity(next_entry)
+  if self.local_review and not self.pr_review then
+    self.local_review:paint_inline_comments()
+  end
   events.emit("DiffBanditFileChanged", events.file_data(self))
 end
 

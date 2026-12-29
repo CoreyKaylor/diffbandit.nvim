@@ -110,6 +110,7 @@ local function row_for_entry(session, entry, index, width, opts)
   local name = filename(entry.path)
   local parent = dirname(entry.path)
   local pr_review = session and session.pr_review
+  local local_review = (not pr_review) and session and session.local_review
   local prefix
   local right_badge = ""
   if pr_review then
@@ -122,6 +123,9 @@ local function row_for_entry(session, entry, index, width, opts)
     prefix = string.format("  %s%s ", indent, status_icon(session, entry))
   else
     prefix = string.format("  %s%s %s ", indent, stage_symbol(session, state), status_icon(session, entry))
+  end
+  if local_review and type(local_review.sidebar_badge) == "function" then
+    right_badge = local_review:sidebar_badge(entry.path)
   end
   local base = prefix .. name
   local badge_suffix = right_badge ~= "" and (" " .. right_badge) or ""
@@ -1889,6 +1893,8 @@ function M.setup_keymaps(session)
   end
   if session.pr_review and type(session.pr_review.bind_panel_keys) == "function" then
     session.pr_review:bind_panel_keys(session)
+  elseif session.local_review and type(session.local_review.bind_panel_keys) == "function" then
+    session.local_review:bind_panel_keys(session)
   end
 end
 

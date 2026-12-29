@@ -1997,6 +1997,78 @@ function M.set_image_mode(mode)
   return call_current_session("set_image_mode", mode)
 end
 
+local function current_local_review()
+  local session = live_session()
+  if not session then
+    nvim.notify_info("no DiffBandit diff session in this tab", "DiffBandit review")
+    return nil
+  end
+  if session.pr_review then
+    nvim.notify_info("use PR Review keys inside a GitHub PR review session", "DiffBandit review")
+    return nil
+  end
+  local review_mod = require("diffbandit.review")
+  return session.local_review or review_mod.attach(session)
+end
+
+function M.review_comment(visual_range)
+  local lr = current_local_review()
+  if not lr then
+    return nil
+  end
+  local ctx = lr:cursor_context(visual_range)
+  if ctx then
+    return lr:open_composer("comment", ctx)
+  end
+  return nil
+end
+
+function M.review_suggest(visual_range)
+  local lr = current_local_review()
+  if not lr then
+    return nil
+  end
+  local ctx = lr:cursor_context(visual_range)
+  if ctx then
+    return lr:open_composer("suggestion", ctx)
+  end
+  return nil
+end
+
+function M.review_inbox()
+  local lr = current_local_review()
+  if not lr then
+    return nil
+  end
+  return lr:open_inbox()
+end
+
+function M.review_export()
+  local lr = current_local_review()
+  if not lr then
+    return nil
+  end
+  return lr:open_export_modal()
+end
+
+function M.review_copy(fmt)
+  local lr = current_local_review()
+  if not lr then
+    return nil
+  end
+  return lr:quick_copy(fmt)
+end
+
+function M.review_clear()
+  local lr = current_local_review()
+  if not lr then
+    return false
+  end
+  lr:clear()
+  nvim.notify_info("Cleared local review comments", "DiffBandit review")
+  return true
+end
+
 -- Close the DiffBandit view in the current tab: a diff, merge, or folder
 -- session (with its tabpage) and/or a standalone commit panel. Under the
 -- bin/diffbandit launcher this quits nvim, matching the panel's close key.

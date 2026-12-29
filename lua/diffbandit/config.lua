@@ -238,6 +238,24 @@ local defaults = {
     prompt_message = "Reached final change in this diff. Open next file with changes?",
     on_request_next_file = nil,
   },
+  -- Local diff review comments with agent-friendly Markdown / Compact / JSON
+  -- export (clipboard or file). Active in every non-PR diff session.
+  review = {
+    enabled = true,
+    default_format = "markdown", -- "markdown" | "compact" | "json"
+    default_export_path = nil, -- defaults to .diffbandit-review.md / .json
+    register = "+",
+    keys = {
+      comment = "gn",
+      suggest = "gN",
+      inspect = "gK",
+      inbox = "T",
+      export = "gR",
+      yank = "gy",
+      next_comment = "]t",
+      prev_comment = "[t",
+    },
+  },
   vcs = {
     -- "auto": detects .jj (when jj is installed), .hg (when hg is installed),
     -- or git. "git" / "jj" / "hg" force a backend.
