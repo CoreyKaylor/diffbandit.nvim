@@ -832,6 +832,7 @@ Common configuration:
       open_file_cmd = "tabedit",
     },
     git = {
+      show_staging_controls = true,
       default_mode = "all",
       include_untracked = true,
       find_renames = true,

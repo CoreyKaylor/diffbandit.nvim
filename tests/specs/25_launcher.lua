@@ -806,8 +806,14 @@ do
   local actions = require("diffbandit.panel").file_actions_for_entry(session, session.file_queue.entries[1], "unstaged")
   assert_eq(#actions, 1, "the file actions menu has no staging action")
   assert_eq(actions[1].id, "discard_worktree", "the file actions menu keeps discard")
-  assert_eq(require("diffbandit.util.status").build(session).center:find("staged", 1, true), nil,
+  local built_status = require("diffbandit.util.status").build(session)
+  assert_eq(built_status.center:find("staged", 1, true), nil,
     "the center header omits the staged count")
+  session.fold_unchanged = true
+  local folded_status = require("diffbandit.util.status").build(session)
+  assert_eq(folded_status.center_compact:find("folded", 1, true) ~= nil, true,
+    "the compact center header keeps the fold indicator when staged is omitted")
+  session.fold_unchanged = false
   assert(session:toggle_commit_panel())
   assert(session:toggle_commit_panel())
   assert_eq(vim.api.nvim_win_is_valid(panel.nav_win), true, "the file list reopens")

@@ -522,7 +522,7 @@ function Merge.start(data, config, opts)
   nvim.open_tab()
   self.tabpage = vim.api.nvim_get_current_tabpage()
   if self.panel_enabled then
-    local show_staging = config_mod.staging_enabled(config)
+    local show_staging = config_mod.staging_enabled(self.config)
     self.panel = {
       nav_buf = make_buffer(nil, {}, { modifiable = false, bufhidden = "hide" }),
       nav_only = not show_staging,

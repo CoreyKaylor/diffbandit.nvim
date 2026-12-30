@@ -911,6 +911,7 @@ require("diffbandit").setup({
     default_mode = "unstaged", -- or "all"
   },
   git = {
+    show_staging_controls = true,
     default_mode = "all",
     include_untracked = true,
     find_renames = true,

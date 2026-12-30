@@ -1613,6 +1613,16 @@ if vim.fn.executable("git") == 1 then
     assert_eq(vim.api.nvim_win_is_valid(merge.panel.nav_win), true, "the merge file list reopens")
     assert_eq(merge.panel.commit_win, nil, "reopening does not restore the merge commit editor")
     merge:close()
+
+    local global_git = state_mod.get_config().git
+    local saved_staging = global_git.show_staging_controls
+    global_git.show_staging_controls = false
+    local default_cfg_merge = assert(merge_mod.start(conflict, nil, { queue = queue, queue_index = 2, panel = true }))
+    assert_eq(default_cfg_merge.panel.nav_only, true, "Merge.start with nil config respects global show_staging_controls")
+    assert_eq(default_cfg_merge.panel.commit_buf, nil, "Merge.start with nil config omits the commit editor")
+    assert_eq(default_cfg_merge.panel.commit_win, nil, "Merge.start with nil config omits the commit window")
+    default_cfg_merge:close()
+    global_git.show_staging_controls = saved_staging
   end
 
   do
