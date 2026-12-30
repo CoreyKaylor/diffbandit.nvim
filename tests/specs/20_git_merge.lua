@@ -2124,6 +2124,12 @@ if vim.fn.executable("git") == 1 then
     assert_eq(loaded.left.text, "symlink -> old-target.txt\n", "Symlink left side should show old target")
     assert_eq(loaded.right.text, "symlink -> new-target.txt\n", "Symlink right side should show new target")
     assert_eq(queue.entries[1].actions_enabled, false, "Symlink actions should be disabled")
+    local session = assert(require("diffbandit").git({ root = repo, pathspecs = { "link.txt" } }))
+    for _, win in ipairs({ session.left_win, session.right_win }) do
+      vim.api.nvim_set_current_win(win)
+      assert_eq(session:source_reference(1, 1), nil, "symlink metadata has no source reference")
+    end
+    session:close()
   end
 
   do

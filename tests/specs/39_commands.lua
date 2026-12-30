@@ -44,6 +44,7 @@ do
     "jj_ops",
     "merge",
     "close",
+    "copy_reference",
     "undo",
     "toggle_stage_hunk",
     "stage_hunk",
@@ -162,6 +163,20 @@ do
     assert_eq(calls[8].name, "apply_right_range", "single-line ranged hunk apply-right")
     assert_eq(calls[8].args[1], 3, "single range line1")
     assert_eq(calls[8].args[2], 3, "single range line2")
+
+    reset()
+    vim.cmd("2,5DiffBandit copy-reference a")
+    assert_eq(calls[1].name, "copy_reference", "copy-reference dispatches to the Lua API")
+    assert_eq(calls[1].args[1], 2, "copy-reference range start")
+    assert_eq(calls[1].args[2], 5, "copy-reference range end")
+    assert_eq(calls[1].args[3], "a", "copy-reference forwards the register")
+    vim.cmd("DiffBandit copy-reference a b")
+    assert_eq(#calls, 1, "too many register arguments are rejected before dispatch")
+    assert_contains(notifications[1].msg, "expected a single writable register", "extra register arguments")
+    diffbandit.copy_reference = orig_methods.copy_reference
+    reset()
+    vim.cmd("DiffBandit copy-reference invalid")
+    assert_contains(notifications[1].msg, "expected a single writable register", "invalid register name")
 
     -- 4. Grouped native subcommands (--force and bang support).
     reset()
