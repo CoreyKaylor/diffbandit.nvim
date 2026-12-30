@@ -289,6 +289,12 @@ review, and a commit with no changes leaves it where it is. Without an argument,
         session together with its tab page, or a standalone commit panel.
         Equivalent to pressing `q`.
 
+                                         *:DiffBandit-copy-reference*
+:[range]DiffBandit copy-reference [register]
+        Copy `path:line` or `path:first-last` from the current source pane.
+        The line numbers refer to the displayed version. The default register
+        is `+` (the system clipboard).
+
                                                    *:DiffBandit-undo*
 :DiffBandit undo
         Undo the last DiffBandit action for the current file.
@@ -979,6 +985,7 @@ LUA API                                              *diffbandit-lua-api*
   diffbandit.merge_files({ base = "B", left = "L", right = "R", output = "O" })
   diffbandit.commit_panel({})
 
+  diffbandit.copy_reference(first, last, register) -- see |:DiffBandit-copy-reference|
   diffbandit.toggle_stage_hunk()
   diffbandit.stage_hunk()
   diffbandit.unstage_hunk()

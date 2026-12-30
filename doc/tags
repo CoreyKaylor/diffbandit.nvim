@@ -5,6 +5,7 @@
 :DiffBandit-close	diffbandit.txt	/*:DiffBandit-close*
 :DiffBandit-commit	diffbandit.txt	/*:DiffBandit-commit*
 :DiffBandit-compare	diffbandit.txt	/*:DiffBandit-compare*
+:DiffBandit-copy-reference	diffbandit.txt	/*:DiffBandit-copy-reference*
 :DiffBandit-current	diffbandit.txt	/*:DiffBandit-current*
 :DiffBandit-diff	diffbandit.txt	/*:DiffBandit-diff*
 :DiffBandit-folder	diffbandit.txt	/*:DiffBandit-folder*
