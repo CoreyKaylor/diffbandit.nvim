@@ -2256,9 +2256,10 @@ if vim.fn.executable("git") == 1 then
     }, "\n"))
     vim.uv.fs_chmod(smudge_script, 493) -- 0755
 
-    write_binary_file(repo .. "/.gitattributes", "*.png filter=lfs diff=lfs merge=lfs -text\n*.bin filter=lfs diff=lfs merge=lfs -text\n")
-    git_test_command({ "config", "filter.lfs.smudge", smudge_script }, repo)
-    git_test_command({ "config", "filter.lfs.clean", "cat" }, repo)
+    write_binary_file(repo .. "/.gitattributes", "*.png filter=testlfs diff=lfs merge=lfs -text\n*.bin filter=testlfs diff=lfs merge=lfs -text\n")
+    git_test_command({ "config", "filter.testlfs.smudge", smudge_script }, repo)
+    git_test_command({ "config", "filter.testlfs.clean", "cat" }, repo)
+    git_test_command({ "config", "filter.testlfs.required", "true" }, repo)
 
     local function lfs_pointer(oid, size)
       return string.format("version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize %d\n", oid, size)
