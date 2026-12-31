@@ -784,6 +784,198 @@ local function finish_bounded_blob(root, spec, state)
   return full, nil, state.total_size
 end
 
+local LFS_VERSION_PREFIX = "version https://git-lfs.github.com/spec/v1"
+
+-- Parse a Git LFS pointer blob (spec v1, <= 1024 bytes).
+-- Returns { size = <number> } if `data` is a valid LFS pointer, or nil.
+local function parse_lfs_pointer(data)
+  if type(data) ~= "string" or #data == 0 or #data > 1024 then
+    return nil
+  end
+  if data:sub(1, #LFS_VERSION_PREFIX) ~= LFS_VERSION_PREFIX then
+    return nil
+  end
+  local next_byte = data:byte(#LFS_VERSION_PREFIX + 1)
+  if next_byte ~= 10 and next_byte ~= 13 then
+    return nil
+  end
+  local padded = data .. "\n"
+  if not padded:match("\noid [^\r\n:]+:[^\r\n]+\r?\n") then
+    return nil
+  end
+  local size_str = padded:match("\nsize (%d+)\r?\n")
+  if not size_str then
+    return nil
+  end
+  return { size = tonumber(size_str) }
+end
+
+-- Extract the repo-relative path from a `<rev>:<path>` (or `:[0-3]:<path>`) spec.
+local function spec_path(spec)
+  if type(spec) ~= "string" then
+    return nil
+  end
+  local stage_path = spec:match("^:[0-3]:(.+)$")
+  if stage_path then
+    return stage_path
+  end
+  return spec:match("^[^:]*:(.+)$")
+end
+
+-- Start a bounded `git cat-file --filters -- <spec>` reader for smudging
+-- Git LFS pointers without buffering multi-megabyte binaries into Neovim.
+local function start_bounded_filtered_blob(root, spec, binary_limit, expected_size)
+  local state = {
+    chunks = {},
+    body_len = 0,
+    binary_checked = false,
+    early_binary = false,
+  }
+  local ok, handle = pcall(vim.system, git_cmd(root, { "cat-file", "--filters", "--", spec }), {
+    text = false,
+    stdout = function(err, data)
+      if err or not data or data == "" or state.early_binary then
+        return
+      end
+      state.chunks[#state.chunks + 1] = data
+      state.body_len = state.body_len + #data
+      if
+        not state.binary_checked
+        and (
+          state.body_len > binary_limit
+          or (state.body_len >= binary_limit and expected_size and expected_size > binary_limit)
+        )
+      then
+        state.binary_checked = true
+        local prefix = table.concat(state.chunks):sub(1, binary_limit)
+        if hex.is_binary(prefix) then
+          state.early_binary = true
+          state.chunks = { prefix }
+          state.body_len = #prefix
+          if state.handle then
+            pcall(function()
+              state.handle:kill("sigterm")
+            end)
+          end
+        end
+      end
+    end,
+  })
+  if not ok then
+    return { spawn_error = tostring(handle) }
+  end
+  state.handle = handle
+  return state
+end
+
+local function finish_bounded_filtered_blob(state, fallback_data, fallback_total, expected_size)
+  if state.spawn_error then
+    return fallback_data, fallback_total
+  end
+  local res = state.handle:wait()
+  if state.early_binary then
+    local prefix = state.chunks[1]
+    local total = (expected_size and expected_size >= #prefix) and expected_size or #prefix
+    return prefix, total
+  end
+  if res.code ~= 0 then
+    return fallback_data, fallback_total
+  end
+  local smudged = table.concat(state.chunks)
+  if #smudged == 0 and expected_size ~= 0 then
+    return fallback_data, fallback_total
+  end
+  return smudged, #smudged
+end
+
+-- If `data` is a Git LFS pointer and `spec` carries a path (`<rev>:<path>`),
+-- re-read it through `git cat-file --filters` so Git applies the configured
+-- smudge filter. Falls back to `data` if smudging fails or is unavailable.
+local function maybe_smudge_lfs(root, spec, data, total_size, binary_limit)
+  local pointer = parse_lfs_pointer(data)
+  if not pointer or not spec_path(spec) then
+    return data, total_size
+  end
+  if binary_limit and vim.system then
+    local state = start_bounded_filtered_blob(root, spec, binary_limit, pointer.size)
+    return finish_bounded_filtered_blob(state, data, total_size, pointer.size)
+  end
+  local smudged, err = git_output(root, { "cat-file", "--filters", "--", spec })
+  if not err and smudged and (#smudged > 0 or pointer.size == 0) then
+    return smudged, #smudged
+  end
+  return data, total_size
+end
+
+local function smudge_lfs_results(root, specs, results, binary_limit)
+  local jobs = {}
+  local key_to_job = {}
+  for index, spec in ipairs(specs) do
+    local res = results[index]
+    local data = res and res[1]
+    local pointer = parse_lfs_pointer(data)
+    local path = pointer and spec_path(spec) or nil
+    if pointer and path then
+      local key = path .. "\0" .. data
+      local job = key_to_job[key]
+      if not job then
+        job = {
+          spec = spec,
+          pointer = pointer,
+          data = data,
+          total_size = res[3],
+          indices = { index },
+        }
+        key_to_job[key] = job
+        jobs[#jobs + 1] = job
+      else
+        job.indices[#job.indices + 1] = index
+      end
+    end
+  end
+  if #jobs == 0 then
+    return
+  end
+
+  if binary_limit and vim.system then
+    for _, job in ipairs(jobs) do
+      job.state = start_bounded_filtered_blob(root, job.spec, binary_limit, job.pointer.size)
+    end
+    for _, job in ipairs(jobs) do
+      local smudged, total_size = finish_bounded_filtered_blob(
+        job.state,
+        job.data,
+        job.total_size,
+        job.pointer.size
+      )
+      for _, idx in ipairs(job.indices) do
+        results[idx][1] = smudged
+        results[idx][3] = total_size
+      end
+    end
+    return
+  end
+
+  local cmds = {}
+  for i, job in ipairs(jobs) do
+    cmds[i] = git_cmd(root, { "cat-file", "--filters", "--", job.spec })
+  end
+  local out = process.run_many(cmds)
+  for i, job in ipairs(jobs) do
+    local r = out[i]
+    local smudged = r and r[1]
+    local err = r and r[2]
+    if not err and smudged and (#smudged > 0 or job.pointer.size == 0) then
+      for _, idx in ipairs(job.indices) do
+        results[idx][1] = smudged
+        if results[idx][3] ~= nil then
+          results[idx][3] = #smudged
+        end
+      end
+    end
+  end
+end
+
 local function read_blob(root, spec, read_opts)
   local hit = blob_memo and blob_memo.root == root and blob_memo.blobs[spec]
   if hit then
@@ -791,12 +983,17 @@ local function read_blob(root, spec, read_opts)
   end
   local binary_limit = read_opts and read_opts.binary_limit or nil
   if binary_limit and vim.system and type(spec) == "string" and not spec:find("\n", 1, true) then
-    return finish_bounded_blob(root, spec, start_bounded_blob(root, spec, binary_limit))
+    local data, err, total_size = finish_bounded_blob(root, spec, start_bounded_blob(root, spec, binary_limit))
+    if data then
+      data, total_size = maybe_smudge_lfs(root, spec, data, total_size, binary_limit)
+    end
+    return data, err, total_size
   end
   local output, err = git_output(root, { "show", "--no-ext-diff", spec })
   if not output then
     return nil, err
   end
+  output = maybe_smudge_lfs(root, spec, output)
   return output, nil
 end
 
@@ -2090,6 +2287,8 @@ function M.read_head(root, path, base)
   return read_blob(root, (base or "HEAD") .. ":" .. path)
 end
 
+M.maybe_smudge_lfs = maybe_smudge_lfs
+
 -- read_blob() for several specs at once, concurrently. Returns a list of
 -- { text, err, total_bytes } in spec order.
 function M.read_blobs(root, specs, read_opts)
@@ -2111,13 +2310,16 @@ function M.read_blobs(root, specs, read_opts)
         results[index] = { data, err }
       end
     end
+    smudge_lfs_results(root, specs, results, binary_limit)
     return results
   end
   local cmds = {}
   for index, spec in ipairs(specs) do
     cmds[index] = git_cmd(root, { "show", "--no-ext-diff", spec })
   end
-  return process.run_many(cmds)
+  local results = process.run_many(cmds)
+  smudge_lfs_results(root, specs, results, nil)
+  return results
 end
 
 function M.read_conflict_stage(root, path, stage)

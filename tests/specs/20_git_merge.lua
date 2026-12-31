@@ -2232,6 +2232,137 @@ if vim.fn.executable("git") == 1 then
     assert_eq(disk_src.hex_truncated, true, "from_file should mark truncated")
   end
 
+  -- Issue #68: Git LFS pointers in base/index/commit revisions are smudged via
+  -- `git cat-file --filters` so image diffs, hex diffs, and bounded binary reads
+  -- compare actual binary content instead of raw LFS pointer text.
+  if vim.fn.has("unix") == 1 then
+    local git_mod = require("diffbandit.git")
+    local png_mod = require("diffbandit.image.png")
+    local gh_mod = require("diffbandit.pr.gh")
+    local repo = make_git_repo()
+    local store = repo .. "/.lfs_test_store"
+    vim.fn.mkdir(store, "p")
+
+    local smudge_script = repo .. "/.lfs_test_smudge.sh"
+    write_binary_file(smudge_script, table.concat({
+      "#!/bin/sh",
+      "oid=$(sed -n 's/^oid sha256://p')",
+      string.format('if [ -n "$oid" ] && [ -f "%s/$oid" ]; then', store),
+      string.format('  cat "%s/$oid"', store),
+      "else",
+      "  exit 1",
+      "fi",
+      "",
+    }, "\n"))
+    vim.uv.fs_chmod(smudge_script, 493) -- 0755
+
+    write_binary_file(repo .. "/.gitattributes", "*.png filter=lfs diff=lfs merge=lfs -text\n*.bin filter=lfs diff=lfs merge=lfs -text\n")
+    git_test_command({ "config", "filter.lfs.smudge", smudge_script }, repo)
+    git_test_command({ "config", "filter.lfs.clean", "cat" }, repo)
+
+    local function lfs_pointer(oid, size)
+      return string.format("version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize %d\n", oid, size)
+    end
+
+    local oid1 = string.rep("1", 64)
+    local oid2 = string.rep("2", 64)
+    local oid_large = string.rep("3", 64)
+    local oid_missing = string.rep("4", 64)
+
+    local png1 = png_mod.encode_rgba_png(string.rep(string.char(255, 0, 0, 255), 8 * 6), 8, 6)
+    local png2 = png_mod.encode_rgba_png(string.rep(string.char(0, 128, 255, 255), 10 * 4), 10, 4)
+    local large_bin = "\0" .. string.rep("ABCD", 32768):sub(1, 131071)
+
+    write_binary_file(store .. "/" .. oid1, png1)
+    write_binary_file(store .. "/" .. oid2, png2)
+    write_binary_file(store .. "/" .. oid_large, large_bin)
+
+    write_binary_file(repo .. "/sprite.png", lfs_pointer(oid1, #png1))
+    write_binary_file(repo .. "/big.bin", lfs_pointer(oid_large, #large_bin))
+    write_binary_file(repo .. "/missing.png", lfs_pointer(oid_missing, 100))
+    git_test_command({ "add", ".gitattributes", "sprite.png", "big.bin", "missing.png" }, repo)
+    commit_baseline(repo)
+
+    -- Confirm raw `git show` really holds the LFS pointer in the object DB.
+    local raw_show = vim.system({ "git", "-C", repo, "show", "HEAD:sprite.png" }, { text = false }):wait()
+    assert_eq(raw_show.code, 0, "git show HEAD:sprite.png should succeed")
+    assert_eq(raw_show.stdout:sub(1, 42), "version https://git-lfs.github.com/spec/v1",
+      "Raw git object should be an LFS pointer")
+
+    -- 1. Unstaged working-tree modification of LFS image: both sides render as PNG.
+    write_binary_file(repo .. "/sprite.png", png2)
+    local session, err = require("diffbandit").git({ root = repo, mode = "all", pathspecs = { "sprite.png" } })
+    assert_eq(err, nil, "Opening modified LFS image in git all mode should succeed")
+    assert_eq(session.left.git_binary_hex, true, "Left side of LFS image should be binary hex (smudged)")
+    assert_eq(session.right.git_binary_hex, true, "Right side of LFS image should be binary hex")
+    assert_eq(session.left.image_meta ~= nil, true, "Left side of LFS image should parse image metadata")
+    assert_eq(session.left.image_meta.format, "png", "Left LFS image should detect PNG format")
+    assert_eq(session.left.image_meta.width, 8, "Left LFS image width should match smudged HEAD PNG")
+    assert_eq(session.left.image_meta.height, 6, "Left LFS image height should match smudged HEAD PNG")
+    assert_eq(session.left.image_bytes, png1, "Left LFS image bytes should equal smudged HEAD PNG")
+    assert_eq(session.right.image_meta ~= nil, true, "Right side of LFS image should parse image metadata")
+    assert_eq(session.right.image_meta.width, 10, "Right LFS image width should match worktree PNG")
+    assert_eq(session.right.image_bytes, png2, "Right LFS image bytes should equal worktree PNG")
+    session:close()
+
+    local unstaged_session, uerr = require("diffbandit").git({ root = repo, mode = "unstaged", pathspecs = { "sprite.png" } })
+    assert_eq(uerr, nil, "Opening modified LFS image in unstaged mode should succeed")
+    assert_eq(unstaged_session.left.image_bytes, png1, "Unstaged left (index) should smudge LFS pointer")
+    assert_eq(unstaged_session.right.image_bytes, png2, "Unstaged right (worktree) should read PNG")
+    unstaged_session:close()
+
+    -- 2. Direct read_head / read_index / read_blobs / gh.read_blob all smudge LFS pointers.
+    local head_blob, herr = git_mod.read_head(repo, "sprite.png")
+    assert_eq(herr, nil, "git.read_head on LFS file should succeed")
+    assert_eq(head_blob, png1, "git.read_head should return smudged PNG bytes")
+    local idx_blob, ierr = git_mod.read_index(repo, "sprite.png")
+    assert_eq(ierr, nil, "git.read_index on LFS file should succeed")
+    assert_eq(idx_blob, png1, "git.read_index should return smudged PNG bytes")
+    local batch_blobs = git_mod.read_blobs(repo, { "HEAD:sprite.png", ":sprite.png" })
+    assert_eq(batch_blobs[1][1], png1, "git.read_blobs HEAD entry should return smudged PNG bytes")
+    assert_eq(batch_blobs[2][1], png1, "git.read_blobs index entry should return smudged PNG bytes")
+    local head_oid = vim.trim(git_test_command({ "rev-parse", "HEAD" }, repo))
+    local pr_blob, pr_err = gh_mod.read_blob(repo, "acme", "demo", head_oid, "sprite.png")
+    assert_eq(pr_err, nil, "gh.read_blob on local LFS object should succeed")
+    assert_eq(pr_blob, png1, "gh.read_blob should return smudged PNG bytes")
+
+    -- 3. Staged and committed LFS image changes smudge both sides.
+    write_binary_file(repo .. "/sprite.png", lfs_pointer(oid2, #png2))
+    git_test_command({ "add", "sprite.png" }, repo)
+    local staged_session, serr = require("diffbandit").git({ root = repo, mode = "staged", pathspecs = { "sprite.png" } })
+    assert_eq(serr, nil, "Opening staged LFS image should succeed")
+    assert_eq(staged_session.left.image_bytes, png1, "Staged left (HEAD) should be smudged v1 PNG")
+    assert_eq(staged_session.right.image_bytes, png2, "Staged right (index) should be smudged v2 PNG")
+    staged_session:close()
+
+    git_test_command({ "commit", "-m", "update lfs sprite" }, repo)
+    local rev = vim.trim(git_test_command({ "rev-parse", "HEAD" }, repo))
+    local commit_session, cerr = require("diffbandit").git_commit(rev, { root = repo })
+    assert_eq(cerr, nil, "Opening committed LFS image should succeed")
+    assert_eq(commit_session.left.image_bytes, png1, "Commit left should be smudged v1 PNG")
+    assert_eq(commit_session.right.image_bytes, png2, "Commit right should be smudged v2 PNG")
+    commit_session:close()
+
+    -- 4. Large LFS binary respects binary_limit and preserves full size from pointer.
+    write_binary_file(repo .. "/big.bin", "\0" .. string.rep("WXYZ", 32768):sub(1, 131071))
+    local big_session, berr = require("diffbandit").git({ root = repo, mode = "all", pathspecs = { "big.bin" } })
+    assert_eq(berr, nil, "Opening large modified LFS binary should succeed")
+    assert_eq(big_session.left.git_binary_hex, true, "Large LFS left should render as hex")
+    assert_eq(big_session.left.hex_total_bytes, 131072, "Large LFS left should report full pointer size")
+    assert_eq(big_session.left.hex_truncated, true, "Large LFS left should be bounded/truncated")
+    assert_eq(big_session.left.lines[#big_session.left.lines], "[DiffBandit: hex view truncated at 65536 of 131072 bytes]",
+      "Large LFS left truncation notice should report full LFS object size")
+    big_session:close()
+
+    -- 5. When smudge fails (missing LFS object), gracefully fall back to raw pointer text.
+    write_binary_file(repo .. "/missing.png", png2)
+    local miss_session, merr = require("diffbandit").git({ root = repo, mode = "all", pathspecs = { "missing.png" } })
+    assert_eq(merr, nil, "Missing LFS object should fall back cleanly without error")
+    assert_eq(miss_session.left.text:sub(1, 42), "version https://git-lfs.github.com/spec/v1",
+      "Failed LFS smudge should fall back to pointer text")
+    miss_session:close()
+  end
+
   local function make_action_session(queue)
     local loaded = select(1, queue.load(queue.index or 1))
     local hunks, err = diff.compute_hunks(loaded.left.text, loaded.right.text, config.diff)

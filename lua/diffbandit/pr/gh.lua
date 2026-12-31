@@ -660,8 +660,10 @@ function M.read_blob(root, owner, repo, oid, path)
     return nil, nil
   end
   if root and root ~= "" then
-    local out = run_cmd({ "git", "-C", root, "show", oid .. ":" .. path }, { text = false })
+    local spec = oid .. ":" .. path
+    local out = run_cmd({ "git", "-C", root, "show", spec }, { text = false })
     if out ~= nil then
+      out = require("diffbandit.git").maybe_smudge_lfs(root, spec, out)
       return out, nil
     end
   end
