@@ -781,8 +781,10 @@ end
 
 -- Adopt a queue that live reload built, without asking the user anything or
 -- moving them: the selected row is kept by name, and a commit message being
--- written is left alone. Returns whether the file list changed.
-function M.adopt_live_queue(session, queue, index)
+-- written is left alone. `operation` names the state of a merge, rebase or the
+-- like ("" when there is none, nil when the backend does not say).
+-- Returns whether the file list changed.
+function M.adopt_live_queue(session, queue, index, operation)
   local previous = session.file_queue or {}
   local changed = not same_entries(previous.entries, queue.entries)
   session.file_queue = queue
@@ -796,7 +798,16 @@ function M.adopt_live_queue(session, queue, index)
   end
   local before = panel.stage_states or {}
   local states = M.refresh_stage_states(session)
-  if not changed and vim.deep_equal(before, states) then
+  local banner_changed = false
+  if operation then
+    local shown = false
+    for _, row in ipairs(panel.rows or {}) do
+      shown = shown or row.type == "op_banner"
+    end
+    banner_changed = shown ~= (operation ~= "") or (shown and panel.live_operation ~= operation)
+    panel.live_operation = operation
+  end
+  if not changed and not banner_changed and vim.deep_equal(before, states) then
     for _, row in ipairs(panel.rows or {}) do
       if row.type == "file" then
         row.entry = queue.entries[row.index] or row.entry

@@ -120,7 +120,7 @@ function CommitPanel:live_apply_queue(scan)
     end
     queue = vim.tbl_extend("force", {}, self.file_queue, { entries = {}, source_cache = {} })
   end
-  panel_mod.adopt_live_queue(self, queue, 0)
+  panel_mod.adopt_live_queue(self, queue, 0, scan.operation)
 end
 
 function CommitPanel:set_amend_mode(enabled)

@@ -537,33 +537,39 @@ local function normalize_opts(opts, config)
 end
 
 function M.live_watch_paths(root)
-  return { { path = root .. "/.hg", vcs = true } }
+  return {
+    { path = root .. "/.hg", prefix = ".hg/" },
+    -- Exists only while a merge is unfinished.
+    { path = root .. "/.hg/merge", prefix = ".hg/merge/" },
+  }
 end
 
 -- Live reload's background check (see git's scan_async). build() runs the
 -- usual blocking queue build.
 function M.scan_async(root, opts, hint, callback)
-  hg_async(root, { "status", "-mardu" }, function(ok, err, status)
-    if not ok then
-      callback(nil, err)
-      return
-    end
-    hg_async(root, { "log", "-r", ".", "-T", "{node} {branch}" }, function(log_ok, log_err, parent)
-      if not log_ok then
-        callback(nil, log_err)
+  process.run_many_async({
+    build_cmd({ "status", "-mardu" }),
+    build_cmd({ "log", "-r", ".", "-T", "{node} {branch}" }),
+    build_cmd({ "resolve", "--list" }),
+  }, function(results)
+    for _, result in ipairs(results) do
+      if not result[1] then
+        callback(nil, result[2])
         return
       end
-      local paths = (hint or {}).queue_paths or {}
-      process.stat_many_async(paths, function(stats)
-        callback({
-          fingerprint = table.concat({ status, parent, table.concat(paths, "\n"), stats }, "\2"),
-          build = function()
-            return M.queue(opts)
-          end,
-        })
-      end)
+    end
+    local paths = (hint or {}).queue_paths or {}
+    process.stat_many_async(paths, function(stats)
+      callback({
+        fingerprint = table.concat({
+          results[1][1], results[2][1], results[3][1], table.concat(paths, "\n"), stats,
+        }, "\2"),
+        build = function()
+          return M.queue(opts)
+        end,
+      })
     end)
-  end)
+  end, { cwd = root, env = { HGPLAIN = "1" } })
 end
 
 function M.queue(opts, config)

@@ -2535,6 +2535,10 @@ function Session:replace_sources(sources, opts)
   end
   self:note_chunk_anchor()
 
+  local live = package.loaded["diffbandit.host.live"]
+  if live then
+    live.view_changed(self)
+  end
   return true, nil
 end
 
@@ -2872,6 +2876,17 @@ local function empty_git_source(label)
     filetype = nil,
     empty_reason = label,
   }
+end
+
+-- The index may have changed without changing the text on screen.
+function Session:refresh_staged_markers()
+  local states = displayed_staged_chunks(self)
+  if vim.deep_equal(states, self.staged_chunk_states or {}) then
+    return
+  end
+  self.staged_chunk_states = states
+  self:render()
+  self:render_status_headers()
 end
 
 function Session:show_no_changes()

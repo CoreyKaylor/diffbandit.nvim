@@ -1696,9 +1696,7 @@ local function build_disk_source(path, label, editable, encoding, config)
     }
     return source, nil
   end
-  return disk_side(path, function()
-    return source_mod.from_disk(path, label, config, encoding)
-  end)
+  return source_mod.from_disk(path, label, config, encoding)
 end
 
 local function resolve_custom_side(side, entry, side_name, spec, config)
@@ -1714,7 +1712,9 @@ local function resolve_custom_side(side, entry, side_name, spec, config)
   if type(side) == "string" then
     if side == "disk" then
       local abs = join_root(spec.root, entry.path)
-      return build_disk_source(abs, default_label, default_editable, nil, config)
+      return disk_side(abs, function()
+        return build_disk_source(abs, default_label, default_editable, nil, config)
+      end)
     end
     return source_mod.from_text(side, entry.path, default_label), nil
   end
@@ -1756,8 +1756,10 @@ local function resolve_custom_side(side, entry, side_name, spec, config)
   if side.disk == true or (side.text == nil and side.lines == nil and type(side.path) == "string") then
     local raw_path = side.path or entry.path
     local abs = join_root(spec.root, raw_path)
-    local source, err = build_disk_source(abs, label, want_editable, side.encoding, config)
-    return apply_side_overrides(source, side), err
+    return disk_side(abs, function()
+      local source, err = build_disk_source(abs, label, want_editable, side.encoding, config)
+      return apply_side_overrides(source, side), err
+    end)
   end
 
   if side.text ~= nil then
@@ -1870,6 +1872,16 @@ function M.open_queue(spec)
       local same_path = left_path and right_path and left_path == right_path
       if same_buf or same_path then
         left_source.editable = nil
+        local reread = left_source.reread
+        local function read_only()
+          local fresh, err = reread()
+          if fresh then
+            fresh.editable = nil
+            fresh.reread = read_only
+          end
+          return fresh, err
+        end
+        left_source.reread = reread and read_only
       end
     end
     local pair = { left = left_source, right = right_source }

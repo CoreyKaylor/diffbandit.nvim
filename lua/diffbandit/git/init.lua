@@ -1279,22 +1279,40 @@ local function live_dirs(root)
   return git_dir, common
 end
 
--- What live reload watches besides the worktree: { path, recursive } each.
+-- What live reload watches besides the worktree: { path, prefix, recursive }
+-- each. `prefix` puts the names of events in the layout of a repository root.
 function M.live_watch_paths(root)
   local git_dir, common = live_dirs(root)
   if not git_dir then
     return {}
   end
-  local paths = { { path = git_dir, vcs = true }, { path = common .. "/refs/heads", vcs = true, recursive = true } }
+  local paths = {
+    { path = git_dir, prefix = ".git/" },
+    { path = common .. "/refs/heads", prefix = ".git/refs/heads/", recursive = true },
+  }
   if common ~= git_dir then
-    paths[#paths + 1] = { path = common, vcs = true }
+    paths[#paths + 1] = { path = common, prefix = ".git/" }
   end
   return paths
 end
 
+-- Files that exist while a merge, rebase, cherry-pick or revert is under way,
+-- as has_in_progress_operation() checks them, and the step a rebase is at.
+local OPERATION_FILES = {
+  "MERGE_HEAD",
+  "CHERRY_PICK_HEAD",
+  "REVERT_HEAD",
+  "REBASE_HEAD",
+  "rebase-merge/head-name",
+  "rebase-apply/head-name",
+  "rebase-merge/msgnum",
+  "rebase-apply/next",
+}
+
 -- List the queue's entries in the background, without taking index.lock.
 -- callback(scan, err): scan.fingerprint changes when the listing, HEAD, the
--- index, or a listed file does; scan.build() makes the queue from the same
+-- index, an operation in progress, or a listed file does. scan.operation is ""
+-- when no merge, rebase or the like is under way. scan.build() makes the queue from the same
 -- output without running git again. `previous` is the last scan: its paths
 -- are reused when the output is the same, which skips parsing.
 function M.scan_async(root, opts, previous, callback)
@@ -1307,7 +1325,15 @@ function M.scan_async(root, opts, previous, callback)
   local index_path = previous and previous.index_path
   if not index_path then
     local git_dir = live_dirs(root)
-    index_path = git_dir and (git_dir .. "/index") or nil
+    if not git_dir then
+      callback(nil, "not a git repository")
+      return
+    end
+    index_path = git_dir .. "/index"
+  end
+  local operation_paths = {}
+  for index, name in ipairs(OPERATION_FILES) do
+    operation_paths[index] = index_path:gsub("index$", "") .. name
   end
   local start_generation = generation
 
@@ -1346,19 +1372,21 @@ function M.scan_async(root, opts, previous, callback)
         paths = previous.paths
       else
         paths = { index_path }
-        for _, entry in ipairs((parse_listing(opts, plan, results, generation)) or {}) do
+        for _, entry in ipairs((parse_listing(opts, plan, results, start_generation)) or {}) do
           paths[#paths + 1] = root .. "/" .. entry.path
         end
       end
-      process.stat_many_async(paths, function(stats)
+      local all_paths = vim.list_extend(vim.list_slice(operation_paths), paths)
+      process.stat_many_async(all_paths, function(stats, keys)
+        local operation = table.concat(keys, " ", 1, #operation_paths)
         callback({
           raw = raw,
+          operation = operation:find("[^- ]") and operation or "",
           paths = paths,
           index_path = index_path,
           fingerprint = raw .. "\2" .. stats,
-          stale = generation ~= start_generation,
           build = function()
-            local entries, err, snapshot = parse_listing(opts, plan, results, generation)
+            local entries, err, snapshot = parse_listing(opts, plan, results, start_generation)
             if not entries then
               return nil, err
             end

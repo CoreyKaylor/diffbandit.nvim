@@ -91,8 +91,9 @@ function M.run_async(cmd, callback)
 end
 
 -- run_many() without waiting: callback(results) runs on the main loop once
--- every command has finished.
-function M.run_many_async(cmds, callback)
+-- every command has finished. opts: { cwd, env } for all of them.
+function M.run_many_async(cmds, callback, opts)
+  local system_opts = vim.tbl_extend("force", { text = false }, opts or {})
   local results, remaining = {}, 1
   local token = pending.begin("process")
   local function finish()
@@ -108,7 +109,7 @@ function M.run_many_async(cmds, callback)
     results[index] = {}
     if cmds[index] then
       remaining = remaining + 1
-      local ok, spawn_err = pcall(vim.system, cmds[index], { text = false }, function(result)
+      local ok, spawn_err = pcall(vim.system, cmds[index], system_opts, function(result)
         if result.code == 0 then
           results[index] = { result.stdout or "", nil }
         else
@@ -135,7 +136,8 @@ function M.stat_key(stat)
 end
 
 -- Stat many paths with a few requests in flight at a time, off the main loop.
--- callback(keys) gets one stat_key() line per path, in order.
+-- callback(text, keys) gets one stat_key() per path, in order, also joined
+-- into lines.
 function M.stat_many_async(paths, callback)
   local uv = vim.uv or vim.loop
   local keys, next_index, active = {}, 1, 0
@@ -156,7 +158,7 @@ function M.stat_many_async(paths, callback)
       token = nil
       vim.schedule(function()
         pending.done(done)
-        callback(table.concat(keys, "\n"))
+        callback(table.concat(keys, "\n"), keys)
       end)
     end
   end

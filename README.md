@@ -1136,15 +1136,19 @@ require("diffbandit").setup({
   hg, and the commit panel. Merge, folder, log, branch, revision and PR views
   are refreshed by hand as before.
 - A buffer without unsaved edits is re-read, whatever `'autoread'` says, and
-  `u` undoes the re-read. **A buffer with unsaved edits is never touched**;
-  you get a message instead.
+  `u` undoes the re-read, also in files longer than `'undoreload'`. **A buffer
+  with unsaved edits is never touched**; you get a message instead.
 - Reloads wait until you have paused typing and scrolling, and only the current
   tab is watched. Repository scans for Git run in the background.
 - On Linux, file events cannot cover a whole directory tree, so a check every
   `fallback_interval_ms` finds changes in directories that are not watched.
-- In a jj repository, a brand-new file appears after the next `jj` command or
-  `R`, because looking for it would record an operation in jj's log each time.
-  In very large jj and hg repositories a reload can pause Neovim, like `R`.
+- In a jj repository, a change to a file that is not in the list yet snapshots
+  the working copy, as any `jj` command does, and that records an operation.
+  Where file events miss the change, it appears after the next `jj` command or
+  `R`.
+- If the repository cannot be read several times in a row, you get a message and
+  scans stop until something changes again.
+- In very large jj and hg repositories a reload can pause Neovim, like `R`.
 
 ### Image connectors (Kitty graphics)
 

@@ -25,7 +25,10 @@ local INPUT_PAUSE_MS = 150
 local MAX_DEBOUNCE_MS = 1000
 local COST_FACTOR = 10
 local BLOCKED_RETRY_MS = 250
-local FAILED_RETRY_MS = 1000
+-- Scans that fail in a row before waiting for the next file event.
+local MAX_FAILURES = 6
+-- Times a watch may break before the fallback check takes over from it.
+local MAX_WATCH_ERRORS = 3
 local MAX_WATCHES = 256
 
 -- libuv watches directory trees only on these systems.
@@ -39,6 +42,7 @@ local timer, timer_due
 local fallback
 local active
 local last_input = 0
+M.failed_retry_ms = 1000
 M.stats = { scans = 0, file_checks = 0, applies = 0 }
 
 local step
@@ -99,18 +103,38 @@ local function arm(delay)
   end)
 end
 
--- Paths inside VCS metadata that do not mean the review changed.
-local function vcs_noise(name)
-  return name:sub(-5) == ".lock"
-    or name:find("^objects/") ~= nil
-    or name:find("^logs/") ~= nil
-    or name:find("^lfs/") ~= nil
+-- Files in a Git directory that say what is staged, checked out, or in
+-- progress. Everything else there is noise, and some of it is written by our
+-- own scans (fsmonitor cookies).
+local GIT_FILES = {
+  index = true,
+  HEAD = true,
+  ["packed-refs"] = true,
+  ["info/exclude"] = true,
+  MERGE_HEAD = true,
+  CHERRY_PICK_HEAD = true,
+  REVERT_HEAD = true,
+  REBASE_HEAD = true,
+}
+
+local function git_event(name)
+  if name:sub(-5) == ".lock" then
+    return false
+  end
+  return GIT_FILES[name] == true
+    or name:find("^refs/") ~= nil
+    or name:find("^reftable/") ~= nil
+    or name:find("^rebase%-merge") ~= nil
+    or name:find("^rebase%-apply") ~= nil
+    or name:find("^modules/.+/HEAD$") ~= nil
 end
 
+-- Whether an event for `name`, relative to the repository root, may have
+-- changed the review.
 local function metadata_event(name)
   local git_name = name:match("^%.git/(.*)")
   if git_name then
-    return not vcs_noise(git_name)
+    return git_event(git_name)
   end
   if name:find("^%.jj/") then
     return name:find("op_heads", 1, true) ~= nil
@@ -118,6 +142,7 @@ local function metadata_event(name)
   local hg_name = name:match("^%.hg/(.*)")
   if hg_name then
     return hg_name == "dirstate" or hg_name == "branch" or hg_name:find("^bookmarks") ~= nil
+      or hg_name:find("^merge") ~= nil
   end
   -- The directories themselves are reported along with what is in them.
   return name ~= ".git" and name ~= ".jj" and name ~= ".hg"
@@ -146,8 +171,15 @@ local function on_event(watch, err, filename)
   if not active or active.watches[watch.path] ~= watch then
     return
   end
+  if active.failures >= MAX_FAILURES then
+    -- Scanning had stopped; something moved, so try again.
+    active.failures = 0
+    active.next_scan = 0
+  end
   if err then
     watch.failed = true
+    active.watch_trouble = true
+    active.watch_errors[watch.path] = (active.watch_errors[watch.path] or 0) + 1
     mark(true, true)
     return
   end
@@ -156,16 +188,10 @@ local function on_event(watch, err, filename)
     return
   end
   local name = filename:gsub("\\", "/")
-  if watch.vcs then
-    if watch.path:sub(-4) == "/.hg" then
-      name = ".hg/" .. name
-      if not metadata_event(name) then
-        return
-      end
-    elseif vcs_noise(name) then
-      return
+  if watch.prefix then
+    if metadata_event(watch.prefix .. name) then
+      mark(false, true)
     end
-    mark(false, true)
     return
   end
   if not metadata_event(name) then
@@ -175,6 +201,9 @@ local function on_event(watch, err, filename)
   if active.files[path] then
     mark(true, true)
   elseif active.repo then
+    if active.listed and not active.listed[path] then
+      active.unlisted = true
+    end
     mark(false, true)
   end
 end
@@ -215,7 +244,7 @@ local function wanted_watches(target)
     add(target.root, { recursive = can_recurse })
     for _, item in ipairs(target.vcs_paths) do
       if not covered(item.path) then
-        add(item.path, { vcs = true, recursive = can_recurse and item.recursive })
+        add(item.path, { prefix = item.prefix, recursive = can_recurse and item.recursive })
       end
     end
   end
@@ -233,7 +262,20 @@ local function wanted_watches(target)
   return wanted
 end
 
+-- A watch stays on a directory that was deleted, and says nothing about the
+-- one created in its place.
+local function check_watches(target)
+  for path, watch in pairs(target.watches) do
+    local stat = uv.fs_stat(path)
+    if not stat or stat.ino ~= watch.ino then
+      watch.failed = true
+      target.watch_trouble = true
+    end
+  end
+end
+
 local function update_watches(target)
+  target.watch_trouble = false
   local wanted = wanted_watches(target)
   for path, watch in pairs(target.watches) do
     if not wanted[path] or watch.failed then
@@ -244,8 +286,10 @@ local function update_watches(target)
   target.covered = target.repo and can_recurse or false
   for path, spec in pairs(wanted) do
     if not target.watches[path] then
-      local handle = uv.new_fs_event()
-      local watch = { path = path, vcs = spec.vcs, handle = handle }
+      local stat = uv.fs_stat(path)
+      local broken = not stat or (target.watch_errors[path] or 0) >= MAX_WATCH_ERRORS
+      local handle = not broken and uv.new_fs_event() or nil
+      local watch = { path = path, prefix = spec.prefix, handle = handle, ino = stat and stat.ino }
       target.watches[path] = watch
       local ok, started = pcall(function()
         return handle:start(path, { recursive = spec.recursive or false }, function(err, filename)
@@ -255,9 +299,9 @@ local function update_watches(target)
       if not ok or not started then
         close_handle(handle)
         target.watches[path] = nil
-        if path == target.root then
-          target.covered = false
-        end
+        -- Try again with the next check: the directory may come back.
+        target.watch_trouble = true
+        target.covered = false
       end
     end
   end
@@ -274,8 +318,37 @@ local function update_watches(target)
   end
 end
 
--- Match what is watched to the files and queue the view shows now.
-local function refresh_target(target)
+-- Apply the next scan whatever it finds, but keep what makes it cheap.
+local function forget_scan(target)
+  if target.scan then
+    target.scan.fingerprint = nil
+  end
+end
+
+-- What a scan was made for. DiffBandit's own actions replace one of these.
+local function queue_state(queue)
+  local generation = git.for_queue(queue).generation
+  return {
+    queue = queue,
+    opts = queue.opts,
+    entries = queue.entries,
+    generation = generation and generation() or nil,
+  }
+end
+
+local function same_queue_state(host, before)
+  local queue = host.file_queue
+  if queue ~= before.queue then
+    return false
+  end
+  local current = queue_state(queue)
+  return current.opts == before.opts and current.entries == before.entries
+    and current.generation == before.generation
+end
+
+-- Match what is watched to the files and queue the view shows now. `own` is
+-- set after a reload, when a new queue is the one that was just scanned.
+local function refresh_target(target, own)
   local host = target.host
   local queue = repo_queue(host)
   local files = {}
@@ -283,12 +356,39 @@ local function refresh_target(target)
     path = path:gsub("\\", "/")
     files[path] = true
   end
-  if target.queue == queue and target.files and vim.deep_equal(files, target.files) then
+  local same_queue = target.queue == queue
+  local same_files = target.files ~= nil and vim.deep_equal(files, target.files)
+  if same_queue and same_files then
+    if target.watch_trouble then
+      update_watches(target)
+    end
     return
+  end
+  if target.files and not same_files then
+    -- Events for this file did not count until now.
+    target.files_dirty = true
   end
   target.files = files
   target.queue = queue
   target.repo = queue ~= nil
+  if not own then
+    if not same_queue then
+      forget_scan(target)
+    end
+    if target.waiting then
+      -- The unsaved edits that held the list back may be off the screen.
+      target.waiting = nil
+      forget_scan(target)
+      target.repo_dirty = target.repo
+    end
+  end
+  target.listed = nil
+  if queue and queue.vcs == "jj" then
+    target.listed = {}
+    for _, entry in ipairs(queue.entries or {}) do
+      target.listed[queue.root .. "/" .. entry.path] = true
+    end
+  end
   if queue and target.root ~= queue.root then
     target.root = queue.root
     target.vcs_paths = git.live_watch_paths(queue.root) or {}
@@ -353,6 +453,8 @@ function M.sync()
       fallback = opts.fallback,
       next_scan = 0,
       next_apply = 0,
+      failures = 0,
+      watch_errors = {},
     }
     refresh_target(active)
   end
@@ -398,7 +500,7 @@ function M.start()
       end
       if event.event == "BufModifiedSet" and active.waiting then
         active.waiting = nil
-        active.scan = nil
+        forget_scan(active)
         mark(true, true)
       elseif active.held then
         active.held = nil
@@ -418,21 +520,50 @@ function M.attach()
   mark(true, true)
 end
 
+-- The file list on screen changed without a reload, as when the user moves to
+-- another file: watch that one, and catch up with edits made before it showed.
+function M.view_changed(host)
+  if active and active.host == host then
+    arm(0)
+  end
+end
+
+-- Try again later, less and less often. After MAX_FAILURES only a file event,
+-- a change of tab, or the fallback check starts another scan.
+local function scan_failed(target, err)
+  target.failures = target.failures + 1
+  local delay = M.failed_retry_ms * 2 ^ (math.min(target.failures, MAX_FAILURES) - 1)
+  target.next_scan = math.max(target.next_scan, now() + delay)
+  target.repo_dirty = target.failures < MAX_FAILURES
+  if target.failures == MAX_FAILURES then
+    require("diffbandit.util.nvim").notify_warn("live reload cannot read the repository; the file list may be out of date"
+      .. (err and err ~= "" and (": " .. tostring(err)) or ""))
+  end
+end
+
 local function start_scan(target)
   local queue = target.queue
+  local before = queue_state(queue)
+  local unlisted = target.unlisted
+  target.unlisted = nil
   target.repo_dirty = false
   target.scanning = true
   M.stats.scans = M.stats.scans + 1
   local started = now()
   local previous = target.scan or {}
-  local hint = { raw = previous.raw, paths = previous.paths, index_path = previous.index_path }
+  local hint = {
+    raw = previous.raw,
+    paths = previous.paths,
+    index_path = previous.index_path,
+    unlisted_changed = unlisted,
+  }
   if queue.vcs ~= "git" then
     hint.queue_paths = {}
     for index, entry in ipairs(queue.entries or {}) do
       hint.queue_paths[index] = queue.root .. "/" .. entry.path
     end
   end
-  git.scan_async(queue.root, queue.opts, hint, function(scan)
+  local function done(scan, err)
     if target ~= active then
       return
     end
@@ -443,17 +574,23 @@ local function start_scan(target)
       return
     end
     if not scan then
-      -- Locked or mid-rebase: try again quietly.
-      target.repo_dirty = true
-      target.next_scan = math.max(target.next_scan, finished + FAILED_RETRY_MS)
-    elseif scan.stale or target.host.file_queue ~= queue then
+      -- Locked, mid-rebase, or gone.
+      target.unlisted = target.unlisted or unlisted
+      scan_failed(target, err)
+    elseif not same_queue_state(target.host, before) then
       -- DiffBandit changed the repository or its queue meanwhile.
       target.repo_dirty = true
     elseif not target.scan or target.scan.fingerprint ~= scan.fingerprint then
-      target.ready = scan
+      target.ready = { scan = scan, before = before }
+    else
+      target.failures = 0
     end
     arm(0)
-  end)
+  end
+  local ok, err = pcall(git.scan_async, queue.root, queue.opts, hint, done)
+  if not ok then
+    done(nil, err)
+  end
 end
 
 -- Reloading must not land in the middle of what the user is doing. Terminal
@@ -511,6 +648,10 @@ local function run_step()
       return
     end
     target.first_event = nil
+    check_watches(target)
+    if target.watch_trouble then
+      update_watches(target)
+    end
   end
 
   if target.repo_dirty and target.repo and not target.scanning and not target.ready and not target.second_step then
@@ -542,6 +683,7 @@ local function run_step()
     return
   end
 
+  local own = false
   if target.second_step then
     local second_step = target.second_step
     target.second_step = nil
@@ -556,9 +698,10 @@ local function run_step()
       end)
     end
   else
-    local scan = target.ready
+    local scan, before = target.ready.scan, target.ready.before
     target.ready = nil
-    if target.host.file_queue ~= target.queue then
+    if not same_queue_state(target.host, before) then
+      -- The user staged, committed, or toggled amend while this one waited.
       target.repo_dirty = true
     else
       M.stats.applies = M.stats.applies + 1
@@ -567,19 +710,22 @@ local function run_step()
       end)
       target.scan = scan
       if result == "retry" then
-        target.scan = nil
-        target.repo_dirty = true
-        target.next_scan = now() + FAILED_RETRY_MS
-      elseif result == "wait" then
-        target.scan = nil
+        forget_scan(target)
+        scan_failed(target)
+      else
+        target.failures = 0
+      end
+      if result == "wait" then
+        forget_scan(target)
         target.waiting = true
       elseif type(result) == "function" then
         target.second_step = result
       end
+      own = true
     end
   end
   if active == target and not target.host.disposed then
-    refresh_target(target)
+    refresh_target(target, own)
     if target.files_dirty or target.repo_dirty or target.ready or target.second_step then
       arm(0)
     end
@@ -614,13 +760,14 @@ function M.status()
     busy = active ~= nil and (active.files_dirty or active.repo_dirty or active.scanning
       or active.ready ~= nil or active.second_step ~= nil or active.first_event ~= nil) or false,
     waiting = active and active.waiting or false,
+    failures = active and active.failures or 0,
   }
 end
 
-M.on_event_for_test = function(path, filename)
+M.on_event_for_test = function(path, filename, err)
   local watch = active and active.watches[path]
   if watch then
-    on_event(watch, nil, filename)
+    on_event(watch, err, filename)
   end
 end
 

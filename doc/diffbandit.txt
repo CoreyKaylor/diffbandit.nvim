@@ -1045,7 +1045,8 @@ It covers two-file diffs, `:DiffBandit orig`, working-tree diffs in Git, jj and
 hg, and the commit panel. Other views are refreshed by hand.
 
 A buffer without unsaved edits is re-read, whatever 'autoread' says, and |u|
-undoes the re-read. A buffer with unsaved edits is never touched; you get a
+undoes the re-read, also in files longer than 'undoreload'. A buffer with
+unsaved edits is never touched; you get a
 message instead. Reloads wait for a pause in typing and scrolling, and only
 the current tab is watched.
 
@@ -1053,8 +1054,12 @@ the current tab is watched.
 changed. `fallback_interval_ms` is an extra check used where file events cannot
 cover the repository (Linux) or are unavailable; 0 disables it.
 
-In a jj repository a brand-new file appears after the next jj command or `R`.
-In very large jj and hg repositories a reload can pause Neovim, like `R` does.
+In a jj repository a change to a file that is not in the list yet snapshots
+the working copy, as any jj command does, and that records an operation. Where
+file events miss the change, it appears after the next jj command or `R`.
+
+If the repository cannot be read several times in a row, you get a message and
+scans stop until something changes again. In very large jj and hg repositories a reload can pause Neovim, like `R` does.
 
 ==============================================================================
 LUA API                                              *diffbandit-lua-api*

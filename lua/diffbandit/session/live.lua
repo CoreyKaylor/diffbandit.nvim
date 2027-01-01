@@ -9,6 +9,7 @@ local nvim = require("diffbandit.util.nvim")
 local panel_mod = require("diffbandit.panel")
 local process = require("diffbandit.util.process")
 local queue_host = require("diffbandit.host.queue")
+local text = require("diffbandit.util.text")
 
 local M = {}
 
@@ -39,11 +40,31 @@ local function stat_key(path)
   return process.stat_key(uv.fs_stat(path))
 end
 
--- Same text, same staged state, and the same kind of pane.
+-- Whether the buffer has edits that would be lost from the screen.
+local function unsaved(source)
+  local bufnr = loaded_buffer(source)
+  return bufnr ~= nil and vim.bo[bufnr].modified
+end
+
+-- Whether the source shows its file as it is on disk now.
+local function matches_disk(source)
+  local path = source_path(source)
+  local bufnr = loaded_buffer(source)
+  local value = source.text
+  if bufnr then
+    local lines = document.buffer_lines(bufnr)
+    value = text.encode(lines, text.buffer_format(bufnr, lines))
+  end
+  return value ~= nil and value == document.disk_text(path)
+end
+
+-- Same text, same staged state, and the same kind of pane. Images and binary
+-- files can change without changing the text that stands for them.
 local function same_sources(session, a, b)
   for _, side in ipairs(SIDES) do
     local old, new = a[side], b[side]
-    if (old.editable == nil) ~= (new.editable == nil) or old.label ~= new.label then
+    if (old.editable == nil) ~= (new.editable == nil) or old.label ~= new.label
+        or old.image_bytes ~= new.image_bytes or old.hex_total_bytes ~= new.hex_total_bytes then
       return false
     end
   end
@@ -57,6 +78,20 @@ end
 -- Show newly read sources where the user is. Returns whether anything changed.
 local function show_sources(session, sources)
   local shown = raw_sources(session)
+  for _, side in ipairs(SIDES) do
+    local old, new = shown[side].editable, sources[side].editable
+    local edited = unsaved(shown[side])
+    if old and new and old.path == new.path then
+      if not edited then
+        -- The buffer does not know: Smart View may show this side without it.
+        old.disk_snapshot = new.disk_snapshot or (old.disk_snapshot and new.loaded_text) or old.disk_snapshot
+        old.loaded_text = new.loaded_text or old.loaded_text
+      end
+    elseif edited then
+      -- These sources have no place for the buffer with the edits.
+      return false
+    end
+  end
   if same_sources(session, shown, sources) then
     shown.left.git_stage_blobs = sources.left.git_stage_blobs
     return false
@@ -87,8 +122,9 @@ local function show_sources(session, sources)
 end
 
 -- Re-read a buffer without unsaved edits. 'autoread' makes :checktime do so
--- without a prompt; the buffer's own setting comes back afterwards.
-local function reread_buffer(session, bufnr)
+-- without a prompt; the buffer's own setting comes back afterwards. A buffer
+-- opened before its file existed needs :edit, because :checktime would ask.
+local function reread_buffer(session, bufnr, created)
   local had_local = vim.api.nvim_get_option_value("autoread", { buf = bufnr })
   local own = vim.api.nvim_buf_call(bufnr, function()
     return vim.api.nvim_eval("&l:autoread")
@@ -98,13 +134,25 @@ local function reread_buffer(session, bufnr)
   -- Neovim puts the cursor and scroll position back after BufReadPost, so the
   -- re-diff its handler asks for has to wait until the read is over.
   session.live_rereading = {}
-  local ok, err = pcall(vim.cmd, "silent checktime " .. bufnr)
+  -- Keep undo for files of any length.
+  local undoreload = vim.o.undoreload
+  vim.o.undoreload = -1
+  local ok, err
+  if created then
+    ok, err = pcall(vim.api.nvim_buf_call, bufnr, function()
+      vim.cmd("silent keepalt keepjumps edit")
+    end)
+  else
+    ok, err = pcall(vim.cmd, "silent checktime " .. bufnr)
+  end
+  vim.o.undoreload = undoreload
   local refresh = session.live_rereading
   session.live_rereading = nil
   if vim.api.nvim_buf_is_valid(bufnr) then
     if own == -1 then
       vim.api.nvim_buf_call(bufnr, function()
-        vim.cmd("setlocal autoread<")
+        -- :setlocal would copy the global value into the buffer.
+        vim.cmd("set autoread<")
       end)
     else
       vim.api.nvim_set_option_value("autoread", had_local, { buf = bufnr })
@@ -118,9 +166,10 @@ local function reread_buffer(session, bufnr)
   end
 end
 
-local function note_unsaved(source)
-  local snapshot = source.editable.disk_snapshot
-  if snapshot == nil or snapshot == document.disk_text(source.editable.path) then
+-- seen: the file was checked before, so a new stat means it was written.
+local function note_unsaved(source, seen)
+  local known = source.editable.disk_snapshot or source.editable.loaded_text
+  if known == nil and not seen or known ~= nil and known == document.disk_text(source.editable.path) then
     return
   end
   nvim.notify_info(string.format("%s changed on disk; your unsaved edits were kept",
@@ -147,13 +196,12 @@ end
 
 local function has_unsaved_edits(session)
   local raw = raw_sources(session)
-  for _, side in ipairs(SIDES) do
-    local bufnr = loaded_buffer(raw[side])
-    if bufnr and vim.bo[bufnr].modified then
-      return true
-    end
-  end
-  return false
+  return unsaved(raw.left) or unsaved(raw.right)
+end
+
+-- Whether the entry still has a pane for the edited buffer of `current`.
+local function keeps_buffer(entry, current)
+  return entry.path == current.path and entry.status ~= "D" and entry.status ~= "U" and entry.status ~= "T"
 end
 
 -- Load a queue entry again and show it if it differs from the screen.
@@ -191,9 +239,18 @@ function M.install(Session)
   end
 
   function Session:live_files_changed()
-    for _, path in ipairs(self:live_files()) do
-      if (self.live_stats or {})[path] ~= stat_key(path) then
-        return true
+    local raw = raw_sources(self)
+    self.live_stats = self.live_stats or {}
+    for _, side in ipairs(SIDES) do
+      local path = source_path(raw[side])
+      if path and path ~= "" then
+        local key = stat_key(path)
+        if self.live_stats[path] == nil and matches_disk(raw[side]) then
+          -- A file that just came on screen, and is current.
+          self.live_stats[path] = key
+        elseif self.live_stats[path] ~= key then
+          return true
+        end
       end
     end
     return false
@@ -203,7 +260,7 @@ function M.install(Session)
     local raw = raw_sources(self)
     local previous = self.live_stats or {}
     local stats = {}
-    local reload = false
+    local reload, readerless = false, false
     for _, side in ipairs(SIDES) do
       local source = raw[side]
       local path = source_path(source)
@@ -211,13 +268,20 @@ function M.install(Session)
         stats[path] = stat_key(path)
         if stats[path] ~= previous[path] then
           local bufnr = loaded_buffer(source)
-          if bufnr and vim.bo[bufnr].modified then
-            note_unsaved(source)
+          if unsaved(source) then
+            note_unsaved(source, previous[path] ~= nil)
           elseif bufnr and stats[path] ~= "-" then
-            reread_buffer(self, bufnr)
+            local editable = source.editable
+            local created = previous[path] == "-"
+              or previous[path] == nil and not (editable.disk_snapshot or editable.loaded_text)
+            reread_buffer(self, bufnr, created)
+            source.missing_on_disk = nil
           end
           -- A pane that is not the file's own buffer needs its source read again.
-          reload = reload or not (bufnr and bufnr == self[side .. "_buf"])
+          if not (bufnr and bufnr == self[side .. "_buf"]) then
+            reload = true
+            readerless = readerless or not (source.reread or source.reload)
+          end
         end
       end
     end
@@ -226,9 +290,11 @@ function M.install(Session)
       return
     end
 
+    if readerless and reload_entry(self, self.file_queue_index or 1) then
+      return
+    end
     raw = raw_sources(self)
     local next_sources = { left = raw.left, right = raw.right }
-    local own = false
     for _, side in ipairs(SIDES) do
       local source = raw[side]
       local read = source.reread or source.reload
@@ -241,13 +307,17 @@ function M.install(Session)
           fresh.filetype = fresh.filetype or source.filetype
           next_sources[side] = fresh
         end
-        own = true
+      elseif loaded_buffer(source) and loaded_buffer(source) ~= self[side .. "_buf"] then
+        next_sources[side] = document.refresh_source_from_editable(vim.tbl_extend("force", {}, source))
       end
     end
-    if own then
-      show_sources(self, next_sources)
-    else
-      reload_entry(self, self.file_queue_index or 1)
+    show_sources(self, next_sources)
+    local queue = self.file_queue
+    local index = self.file_queue_index or 1
+    if queue and queue.source_cache and queue.source_cache[index] then
+      -- Coming back to this file must not bring the old text back.
+      raw = raw_sources(self)
+      queue.source_cache[index] = { left = raw.left, right = raw.right }
     end
   end
 
@@ -260,24 +330,25 @@ function M.install(Session)
     end
 
     local index = queue and index_of(queue, current)
-    if not index and current and has_unsaved_edits(self) then
-      -- Leaving this file would take the edits off the screen.
+    if current and has_unsaved_edits(self) and not (index and keeps_buffer(queue.entries[index], current)) then
+      -- Following the file would take the edits off the screen.
       return "wait"
     end
 
     if not queue then
-      if #(old_queue.entries or {}) == 0 then
+      local was_empty = #(old_queue.entries or {}) == 0
+      queue = vim.tbl_extend("force", {}, old_queue, { entries = {}, source_cache = {} })
+      panel_mod.adopt_live_queue(self, queue, 1, scan.operation)
+      if was_empty then
         return nil
       end
-      queue = vim.tbl_extend("force", {}, old_queue, { entries = {}, source_cache = {} })
-      panel_mod.adopt_live_queue(self, queue, 1)
       self:show_no_changes()
       events.emit("DiffBanditQueueChanged", events.queue_data(self))
       return nil
     end
 
     local target = index or math.max(1, math.min(self.file_queue_index or 1, #queue.entries))
-    local list_changed = panel_mod.adopt_live_queue(self, queue, target)
+    local list_changed = panel_mod.adopt_live_queue(self, queue, target, scan.operation)
     local moved = not index or entry_signature(current) ~= entry_signature(queue.entries[target])
     if not index then
       self:goto_queue_file(target, "top", {
@@ -292,6 +363,8 @@ function M.install(Session)
     if not index then
       return nil
     end
+    -- The file's position in the list, even when its text is the same.
+    self:render_status_headers()
 
     -- The panes follow in their own event-loop turn, after another look at
     -- the input. The file list is already right for the keys in between.
@@ -300,6 +373,9 @@ function M.install(Session)
         return
       end
       if reload_entry(self, self.file_queue_index or target) then
+        if not raw_sources(self).left.git_stage_blobs then
+          self:refresh_staged_markers()
+        end
         if moved then
           self:sync_emitted_file(queue_host.current_entry(self))
         end

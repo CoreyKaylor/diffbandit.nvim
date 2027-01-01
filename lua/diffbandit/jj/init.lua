@@ -568,14 +568,24 @@ function M.live_watch_paths(root)
       repo = root .. "/.jj/" .. repo
     end
   end
-  return { { path = repo .. "/op_heads/heads", vcs = true } }
+  return { { path = repo .. "/op_heads/heads", prefix = ".jj/repo/op_heads/heads/" } }
 end
 
--- Live reload's background check (see git's scan_async). It must not
--- snapshot the working copy, which would record an operation each time, so a
--- file jj does not list yet is found only once another command snapshots it.
--- build() runs the usual blocking queue build.
+-- Live reload's background check (see git's scan_async). It snapshots the
+-- working copy only after an event for a file outside the list
+-- (hint.unlisted_changed), because a snapshot that finds something records an
+-- operation. build() runs the usual blocking queue build.
 function M.scan_async(root, opts, hint, callback)
+  if (hint or {}).unlisted_changed then
+    process.run_many_async({ jj_cmd(root, { "log", "--no-graph", "-r", "@", "-T", "commit_id" }) }, function(results)
+      if not results[1][1] then
+        callback(nil, results[1][2])
+        return
+      end
+      M.scan_async(root, opts, vim.tbl_extend("force", hint, { unlisted_changed = false }), callback)
+    end, { cwd = root })
+    return
+  end
   local args = { "op", "log", "--no-graph", "-n", "1", "-T", "id" }
   local cmd = jj_cmd(root, args, { ignore_working_copy = true })
   process.run_many_async({ cmd }, function(results)
