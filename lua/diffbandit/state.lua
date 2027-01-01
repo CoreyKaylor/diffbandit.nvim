@@ -41,7 +41,7 @@ end
 
 local function sync_live_reload(opened)
   if opened and (State._config.live_reload or {}).enabled == true then
-    require("diffbandit.host.live").attach()
+    require("diffbandit.host.live").check_now()
   elseif not opened and package.loaded["diffbandit.host.live"] then
     require("diffbandit.host.live").sync()
   end

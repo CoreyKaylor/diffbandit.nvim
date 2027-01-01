@@ -8,13 +8,19 @@
 -- their spacing follows what the last one cost.
 --
 -- A view takes part by implementing:
---   live_files()           paths of the files on screen
---   live_reload_files()    re-read those that changed
---   live_apply_queue(scan) adopt the scanned file list. Returns "wait" when
---                          unsaved edits are in the way, "retry" on a failure.
---                          May return a second step (a function) that runs
---                          after another input check.
+--   live_files()            paths of the files on screen
+--   live_apply_queue(queue) adopt the scanned file list, which may be empty.
+--                           Returns "wait" when unsaved edits are in the way.
+--                           May return a second step (a function) that runs
+--                           after another input check.
+-- and, if it shows files:
+--   live_files_changed()    whether any of them differs from the screen
+--   live_reload_files()     re-read those that changed
+--
+-- A backend takes part by implementing live_watch_paths, live_event and
+-- scan_async (see git/init.lua).
 local git = require("diffbandit.vcs")
+local nvim = require("diffbandit.util.nvim")
 local state = require("diffbandit.state")
 
 local M = {}
@@ -61,7 +67,7 @@ local function options()
 end
 
 local function usable(host)
-  return host ~= nil and not host.disposed and type(host.live_reload_files) == "function"
+  return host ~= nil and not host.disposed and type(host.live_apply_queue) == "function"
 end
 
 local function current_host()
@@ -103,58 +109,13 @@ local function arm(delay)
   end)
 end
 
--- Files in a Git directory that say what is staged, checked out, or in
--- progress. Everything else there is noise, and some of it is written by our
--- own scans (fsmonitor cookies).
-local GIT_FILES = {
-  index = true,
-  HEAD = true,
-  ["packed-refs"] = true,
-  ["info/exclude"] = true,
-  MERGE_HEAD = true,
-  CHERRY_PICK_HEAD = true,
-  REVERT_HEAD = true,
-  REBASE_HEAD = true,
-}
-
-local function git_event(name)
-  if name:sub(-5) == ".lock" then
-    return false
-  end
-  return GIT_FILES[name] == true
-    or name:find("^refs/") ~= nil
-    or name:find("^reftable/") ~= nil
-    or name:find("^rebase%-merge") ~= nil
-    or name:find("^rebase%-apply") ~= nil
-    or name:find("^modules/.+/HEAD$") ~= nil
-end
-
--- Whether an event for `name`, relative to the repository root, may have
--- changed the review.
-local function metadata_event(name)
-  local git_name = name:match("^%.git/(.*)")
-  if git_name then
-    return git_event(git_name)
-  end
-  if name:find("^%.jj/") then
-    return name:find("op_heads", 1, true) ~= nil
-  end
-  local hg_name = name:match("^%.hg/(.*)")
-  if hg_name then
-    return hg_name == "dirstate" or hg_name == "branch" or hg_name:find("^bookmarks") ~= nil
-      or hg_name:find("^merge") ~= nil
-  end
-  -- The directories themselves are reported along with what is in them.
-  return name ~= ".git" and name ~= ".jj" and name ~= ".hg"
-end
-
 local function mark(files, repo)
   local target = active
   if not target then
     return
   end
   target.files_dirty = target.files_dirty or files
-  target.repo_dirty = target.repo_dirty or (repo and target.repo)
+  target.repo_dirty = target.repo_dirty or (repo and target.queue ~= nil)
   if not (target.files_dirty or target.repo_dirty) then
     return
   end
@@ -187,20 +148,18 @@ local function on_event(watch, err, filename)
     mark(true, true)
     return
   end
-  local name = filename:gsub("\\", "/")
-  if watch.prefix then
-    if metadata_event(watch.prefix .. name) then
-      mark(false, true)
-    end
+  local name = (watch.prefix or "") .. filename:gsub("\\", "/")
+  if active.backend and not active.backend.live_event(name) then
     return
   end
-  if not metadata_event(name) then
+  if watch.prefix then
+    mark(false, true)
     return
   end
   local path = watch.path .. "/" .. name
   if active.files[path] then
     mark(true, true)
-  elseif active.repo then
+  elseif active.queue then
     if active.listed and not active.listed[path] then
       active.unlisted = true
     end
@@ -215,32 +174,23 @@ local function close_handle(handle)
   end
 end
 
-local function close_watches(target)
-  for _, watch in pairs(target and target.watches or {}) do
-    close_handle(watch.handle)
-  end
-  if target then
-    target.watches = {}
-  end
-end
-
 local function dirname(path)
   return (path:gsub("/[^/]*$", ""))
 end
 
 local function wanted_watches(target)
-  local wanted, order = {}, {}
+  local wanted, count = {}, 0
   local function add(path, spec)
-    if path ~= "" and not wanted[path] and #order < MAX_WATCHES then
+    if path ~= "" and not wanted[path] and count < MAX_WATCHES then
       wanted[path] = spec
-      order[#order + 1] = path
+      count = count + 1
     end
   end
-  local tree = target.repo and can_recurse and target.root or nil
+  local tree = target.queue and can_recurse and target.root or nil
   local function covered(path)
     return tree and (path == tree or path:sub(1, #tree + 1) == tree .. "/")
   end
-  if target.repo then
+  if target.queue then
     add(target.root, { recursive = can_recurse })
     for _, item in ipairs(target.vcs_paths) do
       if not covered(item.path) then
@@ -254,7 +204,7 @@ local function wanted_watches(target)
       add(dir, {})
     end
   end
-  if target.repo and not can_recurse then
+  if target.queue and not can_recurse then
     for _, entry in ipairs(target.queue.entries or {}) do
       add(dirname(target.root .. "/" .. entry.path), {})
     end
@@ -283,7 +233,7 @@ local function update_watches(target)
       target.watches[path] = nil
     end
   end
-  target.covered = target.repo and can_recurse or false
+  local covered = target.queue ~= nil and can_recurse
   for path, spec in pairs(wanted) do
     if not target.watches[path] then
       local stat = uv.fs_stat(path)
@@ -301,12 +251,12 @@ local function update_watches(target)
         target.watches[path] = nil
         -- Try again with the next check: the directory may come back.
         target.watch_trouble = true
-        target.covered = false
+        covered = false
       end
     end
   end
 
-  local interval = target.covered and 0 or target.fallback
+  local interval = covered and 0 or target.fallback
   if interval ~= target.fallback_running then
     fallback:stop()
     target.fallback_running = interval
@@ -370,7 +320,7 @@ local function refresh_target(target, own)
   end
   target.files = files
   target.queue = queue
-  target.repo = queue ~= nil
+  target.backend = queue and git.for_queue(queue) or nil
   if not own then
     if not same_queue then
       forget_scan(target)
@@ -379,11 +329,11 @@ local function refresh_target(target, own)
       -- The unsaved edits that held the list back may be off the screen.
       target.waiting = nil
       forget_scan(target)
-      target.repo_dirty = target.repo
+      target.repo_dirty = queue ~= nil
     end
   end
   target.listed = nil
-  if queue and queue.vcs == "jj" then
+  if queue and target.backend.LIVE_NEEDS_UNLISTED then
     target.listed = {}
     for _, entry in ipairs(queue.entries or {}) do
       target.listed[queue.root .. "/" .. entry.path] = true
@@ -391,7 +341,7 @@ local function refresh_target(target, own)
   end
   if queue and target.root ~= queue.root then
     target.root = queue.root
-    target.vcs_paths = git.live_watch_paths(queue.root) or {}
+    target.vcs_paths = target.backend.live_watch_paths(queue.root)
     target.scan = nil
   end
   update_watches(target)
@@ -399,7 +349,9 @@ end
 
 local function release()
   if active then
-    close_watches(active)
+    for _, watch in pairs(active.watches) do
+      close_handle(watch.handle)
+    end
     active = nil
   end
   if fallback then
@@ -420,6 +372,57 @@ local function stop()
   vim.on_key(nil, key_ns)
 end
 
+local function start()
+  running = true
+  timer = uv.new_timer()
+  fallback = uv.new_timer()
+  group = vim.api.nvim_create_augroup("DiffBanditLiveReload", { clear = true })
+  key_ns = vim.api.nvim_create_namespace("DiffBanditLiveReload")
+  vim.on_key(function()
+    last_input = now()
+  end, key_ns)
+  vim.api.nvim_create_autocmd("WinScrolled", {
+    group = group,
+    callback = function(event)
+      -- Output scrolling a terminal split is not the user reading.
+      for _, win in ipairs(nvim.scrolled_wins(event)) do
+        if vim.api.nvim_win_is_valid(win) and vim.bo[vim.api.nvim_win_get_buf(win)].buftype ~= "terminal" then
+          last_input = now()
+          return
+        end
+      end
+    end,
+  })
+  vim.api.nvim_create_autocmd({ "TabEnter", "FocusGained" }, {
+    group = group,
+    callback = vim.schedule_wrap(function() M.check_now() end),
+  })
+  -- Another file or list is on screen: match the watches to it, and catch up
+  -- with edits made before it showed.
+  vim.api.nvim_create_autocmd("User", {
+    group = group,
+    pattern = { "DiffBanditFileChanged", "DiffBanditQueueChanged" },
+    callback = function() arm(0) end,
+  })
+  -- A reload held back by the mode, or by unsaved edits.
+  vim.api.nvim_create_autocmd({ "ModeChanged", "BufModifiedSet" }, {
+    group = group,
+    callback = function(event)
+      if not active then
+        return
+      end
+      if event.event == "BufModifiedSet" and active.waiting then
+        active.waiting = nil
+        forget_scan(active)
+        mark(true, true)
+      elseif active.held then
+        active.held = nil
+        arm(INPUT_PAUSE_MS)
+      end
+    end,
+  })
+end
+
 -- Follow the current tabpage, and stop once no view is left to watch.
 function M.sync()
   local opts = options()
@@ -436,7 +439,7 @@ function M.sync()
     return
   end
   if not running then
-    M.start()
+    start()
   end
   local host = current_host()
   if active and active.host ~= host then
@@ -460,74 +463,6 @@ function M.sync()
   end
 end
 
-function M.start()
-  running = true
-  timer = uv.new_timer()
-  fallback = uv.new_timer()
-  group = vim.api.nvim_create_augroup("DiffBanditLiveReload", { clear = true })
-  key_ns = key_ns or vim.api.nvim_create_namespace("DiffBanditLiveReload")
-  vim.on_key(function()
-    last_input = now()
-  end, key_ns)
-  vim.api.nvim_create_autocmd("WinScrolled", {
-    group = group,
-    callback = function()
-      -- Output scrolling a terminal split is not the user reading.
-      for win in pairs(vim.v.event) do
-        local id = tonumber(win)
-        if id and vim.api.nvim_win_is_valid(id) and vim.bo[vim.api.nvim_win_get_buf(id)].buftype ~= "terminal" then
-          last_input = now()
-          return
-        end
-      end
-    end,
-  })
-  vim.api.nvim_create_autocmd({ "TabEnter", "FocusGained" }, {
-    group = group,
-    callback = function()
-      vim.schedule(function()
-        M.sync()
-        mark(true, true)
-      end)
-    end,
-  })
-  -- A reload held back by the mode, or by unsaved edits.
-  vim.api.nvim_create_autocmd({ "ModeChanged", "BufModifiedSet" }, {
-    group = group,
-    callback = function(event)
-      if not active then
-        return
-      end
-      if event.event == "BufModifiedSet" and active.waiting then
-        active.waiting = nil
-        forget_scan(active)
-        mark(true, true)
-      elseif active.held then
-        active.held = nil
-        arm(INPUT_PAUSE_MS)
-      end
-    end,
-  })
-end
-
--- A view was opened or closed.
-function M.attach()
-  if not options().enabled and not running then
-    return
-  end
-  M.sync()
-  -- Anything that changed while the view was being built.
-  mark(true, true)
-end
-
--- The file list on screen changed without a reload, as when the user moves to
--- another file: watch that one, and catch up with edits made before it showed.
-function M.view_changed(host)
-  if active and active.host == host then
-    arm(0)
-  end
-end
-
 -- Try again later, less and less often. After MAX_FAILURES only a file event,
 -- a change of tab, or the fallback check starts another scan.
 local function scan_failed(target, err)
@@ -536,7 +471,7 @@ local function scan_failed(target, err)
   target.next_scan = math.max(target.next_scan, now() + delay)
   target.repo_dirty = target.failures < MAX_FAILURES
   if target.failures == MAX_FAILURES then
-    require("diffbandit.util.nvim").notify_warn("live reload cannot read the repository; the file list may be out of date"
+    nvim.notify_warn("live reload cannot read the repository; the file list may be out of date"
       .. (err and err ~= "" and (": " .. tostring(err)) or ""))
   end
 end
@@ -550,19 +485,12 @@ local function start_scan(target)
   target.scanning = true
   M.stats.scans = M.stats.scans + 1
   local started = now()
-  local previous = target.scan or {}
   local hint = {
-    raw = previous.raw,
-    paths = previous.paths,
-    index_path = previous.index_path,
+    previous = target.scan,
+    entries = queue.entries,
+    watch_paths = target.vcs_paths,
     unlisted_changed = unlisted,
   }
-  if queue.vcs ~= "git" then
-    hint.queue_paths = {}
-    for index, entry in ipairs(queue.entries or {}) do
-      hint.queue_paths[index] = queue.root .. "/" .. entry.path
-    end
-  end
   local function done(scan, err)
     if target ~= active then
       return
@@ -580,14 +508,14 @@ local function start_scan(target)
     elseif not same_queue_state(target.host, before) then
       -- DiffBandit changed the repository or its queue meanwhile.
       target.repo_dirty = true
-    elseif not target.scan or target.scan.fingerprint ~= scan.fingerprint then
+    elseif not (target.scan and vim.deep_equal(target.scan.fingerprint, scan.fingerprint)) then
       target.ready = { scan = scan, before = before }
     else
       target.failures = 0
     end
     arm(0)
   end
-  local ok, err = pcall(git.scan_async, queue.root, queue.opts, hint, done)
+  local ok, err = pcall(target.backend.scan_async, queue.root, queue.opts, hint, done)
   if not ok then
     done(nil, err)
   end
@@ -621,14 +549,27 @@ local function apply(target, fn)
   vim.schedule(charge)
   if not ok then
     vim.schedule(function()
-      require("diffbandit.util.nvim").notify_error("live reload failed: " .. tostring(result))
+      nvim.notify_error("live reload failed: " .. tostring(result))
     end)
     return nil
   end
   return result
 end
 
-local function run_step()
+-- Applies what a scan found.
+local function apply_scan(host, scan)
+  local queue, err = scan.build()
+  if not queue then
+    if not git.is_no_changes(err) then
+      return "retry"
+    end
+    queue = vim.tbl_extend("force", {}, host.file_queue, { entries = {}, source_cache = {} })
+  end
+  queue.operation = scan.operation
+  return host:live_apply_queue(queue)
+end
+
+step = function()
   local target = active
   if not target then
     return
@@ -654,7 +595,7 @@ local function run_step()
     end
   end
 
-  if target.repo_dirty and target.repo and not target.scanning and not target.ready and not target.second_step then
+  if target.repo_dirty and target.queue and not target.scanning and not target.ready and not target.second_step then
     if time >= target.next_scan then
       start_scan(target)
     else
@@ -692,7 +633,7 @@ local function run_step()
   elseif target.files_dirty then
     target.files_dirty = false
     M.stats.file_checks = M.stats.file_checks + 1
-    if target.host:live_files_changed() then
+    if next(target.files) and target.host:live_files_changed() then
       apply(target, function()
         target.host:live_reload_files()
       end)
@@ -706,8 +647,10 @@ local function run_step()
     else
       M.stats.applies = M.stats.applies + 1
       local result = apply(target, function()
-        return target.host:live_apply_queue(scan)
+        return apply_scan(target.host, scan)
       end)
+      -- It holds the whole listing.
+      scan.build = nil
       target.scan = scan
       if result == "retry" then
         forget_scan(target)
@@ -732,13 +675,8 @@ local function run_step()
   end
 end
 
-step = function()
-  if running then
-    run_step()
-  end
-end
-
---- Look for changes now instead of waiting for an event.
+--- Look for changes now instead of waiting for an event. Also called when a
+--- view opens, for what changed while it was being built.
 function M.check_now()
   M.sync()
   mark(true, true)

@@ -290,7 +290,7 @@ local function disk_side(path, read)
     local source, err = read()
     if source then
       source.disk_path = document.normalize_path(path) or path
-      source.reread = load
+      source.reload = load
     end
     return source, err
   end
@@ -405,6 +405,7 @@ function M.orig(bufnr, opts)
       left.filetype = right.filetype
     end
     left.reload = read_disk
+    left.reload_on_save = true
     left.disk_path = path
     return left
   end
@@ -1872,16 +1873,7 @@ function M.open_queue(spec)
       local same_path = left_path and right_path and left_path == right_path
       if same_buf or same_path then
         left_source.editable = nil
-        local reread = left_source.reread
-        local function read_only()
-          local fresh, err = reread()
-          if fresh then
-            fresh.editable = nil
-            fresh.reread = read_only
-          end
-          return fresh, err
-        end
-        left_source.reread = reread and read_only
+        left_source.read_only = true
       end
     end
     local pair = { left = left_source, right = right_source }

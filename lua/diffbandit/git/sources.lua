@@ -409,7 +409,9 @@ function M.new(readers)
     local disk_text
     local source, source_err = git_source(queue, path, string.format("%s (%s)", label_path, ref_label(opts, "worktree", "working tree")), function()
       if opts.use_buffer ~= false and has_modified_loaded_buffer(root, path) then
-        disk_text = document.disk_text(worktree_path)
+        if (state.get_config().live_reload or {}).enabled then
+          disk_text = document.disk_text(worktree_path)
+        end
         return read_worktree(root, path, opts.use_buffer)
       end
       local raw, raw_err, total_bytes = read_worktree_raw(root, path, read_opts)

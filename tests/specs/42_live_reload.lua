@@ -1,22 +1,12 @@
 -- Live reload (live_reload.enabled): diffs and the commit panel follow changes
 -- made outside Neovim.
 do
-  local api = require("diffbandit")
-  local live = require("diffbandit.host.live")
-  local uv = vim.uv
-  local dir = uv.fs_realpath(vim.fn.fnamemodify(vim.fn.tempname(), ":h")) .. "/live"
-  vim.fn.mkdir(dir, "p")
-  local saved_config = state_mod._config
+  local t = dofile(root .. "/tests/helpers/live.lua").new("live")
+  local api, live, dir, uv = t.api, t.live, t.dir, vim.uv
+  local write, sh, repo, wait, settle, text, names = t.write, t.git, t.repo, t.wait, t.settle, t.text, t.names
 
   local function enable(opts)
     api.setup({ live_reload = vim.tbl_extend("force", { enabled = true, debounce_ms = 20 }, opts or {}) })
-  end
-
-  local function write(path, lines)
-    vim.fn.mkdir(vim.fn.fnamemodify(path, ":h"), "p")
-    local file = assert(io.open(path, "wb"))
-    file:write(table.concat(lines, "\n") .. "\n")
-    file:close()
   end
 
   local function replace(path, lines)
@@ -30,50 +20,6 @@ do
       lines[index] = (prefix or "line ") .. index
     end
     return lines
-  end
-
-  local function sh(repo, ...)
-    local cmd = { "git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", ... }
-    local result = vim.system(cmd, { text = true }):wait()
-    assert(result.code == 0, table.concat(cmd, " ") .. ": " .. (result.stderr or ""))
-    return result.stdout
-  end
-
-  local function repo(name, files)
-    local root = dir .. "/" .. name
-    vim.fn.mkdir(root, "p")
-    sh(root, "init", "-q", "-b", "main")
-    for path, lines in pairs(files) do
-      write(root .. "/" .. path, lines)
-    end
-    sh(root, "add", ".")
-    sh(root, "commit", "-qm", "base")
-    return root
-  end
-
-  local function wait(message, condition, timeout)
-    assert_eq(vim.wait(timeout or 8000, condition, 10), true, message)
-  end
-
-  -- Nothing left to check, scan, or apply.
-  local function settle()
-    wait("live reload settles", function()
-      local status = live.status()
-      return status == nil or not status.busy
-    end, 15000)
-  end
-
-  local function text(buf)
-    -- Scratch panes are padded with blank lines.
-    return (table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "|"):gsub("|+$", ""))
-  end
-
-  local function names(host)
-    local out = {}
-    for _, entry in ipairs(host.file_queue.entries) do
-      out[#out + 1] = entry.path
-    end
-    return table.concat(out, ",")
   end
 
   local function wipe(path)
@@ -438,12 +384,7 @@ do
     enable()
     local root = dir .. "/jj"
     vim.fn.mkdir(root, "p")
-    local function jj(...)
-      local result = vim.system({ "jj", "--config", "user.name=t", "--config", "user.email=t@example.com", ... },
-        { cwd = root, text = true }):wait()
-      assert(result.code == 0, result.stderr)
-      return result.stdout
-    end
+    local function jj(...) return t.jj(root, ...) end
     jj("git", "init", ".")
     write(root .. "/a.txt", { "a" })
     jj("commit", "-m", "base")
@@ -488,7 +429,5 @@ do
     session:close()
   end
 
-  api.setup({})
-  state_mod._config = saved_config
-  vim.fn.delete(dir, "rf")
+  t.finish()
 end

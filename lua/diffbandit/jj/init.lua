@@ -571,12 +571,23 @@ function M.live_watch_paths(root)
   return { { path = repo .. "/op_heads/heads", prefix = ".jj/repo/op_heads/heads/" } }
 end
 
+-- See git's live_event. A colocated repository has a .git too.
+function M.live_event(name)
+  if name:find("^%.jj/") then
+    return name:find("op_heads", 1, true) ~= nil
+  end
+  return git.live_event(name)
+end
+
+-- Asks live reload for hint.unlisted_changed.
+M.LIVE_NEEDS_UNLISTED = true
+
 -- Live reload's background check (see git's scan_async). It snapshots the
 -- working copy only after an event for a file outside the list
 -- (hint.unlisted_changed), because a snapshot that finds something records an
 -- operation. build() runs the usual blocking queue build.
 function M.scan_async(root, opts, hint, callback)
-  if (hint or {}).unlisted_changed then
+  if hint.unlisted_changed then
     process.run_many_async({ jj_cmd(root, { "log", "--no-graph", "-r", "@", "-T", "commit_id" }) }, function(results)
       if not results[1][1] then
         callback(nil, results[1][2])
@@ -593,15 +604,9 @@ function M.scan_async(root, opts, hint, callback)
       callback(nil, results[1][2])
       return
     end
-    local paths = (hint or {}).queue_paths or {}
-    process.stat_many_async(paths, function(stats)
-      callback({
-        fingerprint = results[1][1] .. "\2" .. table.concat(paths, "\n") .. "\2" .. stats,
-        build = function()
-          return M.queue(opts)
-        end,
-      })
-    end)
+    shared.finish_scan(root, hint.entries, results[1][1], function()
+      return M.queue(opts)
+    end, callback)
   end)
 end
 

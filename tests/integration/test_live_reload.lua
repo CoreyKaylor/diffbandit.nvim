@@ -33,14 +33,7 @@ local function right_line()
 end
 
 local function wait_for(expected)
-  local deadline = vim.uv.now() + 10000
-  while vim.uv.now() < deadline do
-    if right_line() == expected then
-      return true
-    end
-    vim.uv.sleep(50)
-  end
-  return false
+  return state.wait_until(function() return right_line() == expected end, 10000)
 end
 
 T["terminal mode is kept"] = function()

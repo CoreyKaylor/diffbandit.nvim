@@ -544,6 +544,16 @@ function M.live_watch_paths(root)
   }
 end
 
+-- See git's live_event.
+function M.live_event(name)
+  local hg_name = name:match("^%.hg/(.*)")
+  if hg_name then
+    return hg_name == "dirstate" or hg_name == "branch" or hg_name:find("^bookmarks") ~= nil
+      or hg_name:find("^merge") ~= nil
+  end
+  return git.live_event(name)
+end
+
 -- Live reload's background check (see git's scan_async). build() runs the
 -- usual blocking queue build.
 function M.scan_async(root, opts, hint, callback)
@@ -558,17 +568,10 @@ function M.scan_async(root, opts, hint, callback)
         return
       end
     end
-    local paths = (hint or {}).queue_paths or {}
-    process.stat_many_async(paths, function(stats)
-      callback({
-        fingerprint = table.concat({
-          results[1][1], results[2][1], results[3][1], table.concat(paths, "\n"), stats,
-        }, "\2"),
-        build = function()
-          return M.queue(opts)
-        end,
-      })
-    end)
+    local output = table.concat({ results[1][1], results[2][1], results[3][1] }, "\2")
+    shared.finish_scan(root, hint.entries, output, function()
+      return M.queue(opts)
+    end, callback)
   end, { cwd = root, env = { HGPLAIN = "1" } })
 end
 

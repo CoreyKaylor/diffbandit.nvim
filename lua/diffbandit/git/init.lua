@@ -1272,10 +1272,7 @@ local function live_dirs(root)
   if not git_dir or git_dir == "" then
     return nil
   end
-  if common and not document.is_absolute_path(common) then
-    common = root .. "/" .. common
-  end
-  common = common and realpath(common) or git_dir
+  common = common and realpath(abs_path(root, common)) or git_dir
   return git_dir, common
 end
 
@@ -1296,8 +1293,45 @@ function M.live_watch_paths(root)
   return paths
 end
 
--- Files that exist while a merge, rebase, cherry-pick or revert is under way,
--- as has_in_progress_operation() checks them, and the step a rebase is at.
+-- Files in a Git directory that say what is staged, checked out, or in
+-- progress. Everything else there is noise, and some of it is written by our
+-- own scans (fsmonitor cookies).
+local GIT_FILES = {
+  index = true,
+  HEAD = true,
+  ["packed-refs"] = true,
+  ["info/exclude"] = true,
+  MERGE_HEAD = true,
+  CHERRY_PICK_HEAD = true,
+  REVERT_HEAD = true,
+  REBASE_HEAD = true,
+}
+
+local function git_dir_event(name)
+  if name:sub(-5) == ".lock" then
+    return false
+  end
+  return GIT_FILES[name] == true
+    or name:find("^refs/") ~= nil
+    or name:find("^reftable/") ~= nil
+    or name:find("^rebase%-merge") ~= nil
+    or name:find("^rebase%-apply") ~= nil
+    or name:find("^modules/.+/HEAD$") ~= nil
+end
+
+-- Whether a file event for `name`, relative to the repository root, may have
+-- changed the review. Runs in libuv's callback context: string checks only.
+function M.live_event(name)
+  local git_name = name:match("^%.git/(.*)")
+  if git_name then
+    return git_dir_event(git_name)
+  end
+  -- The directories themselves are reported along with what is in them.
+  local top = name:match("^[^/]*")
+  return top ~= ".git" and top ~= ".jj" and top ~= ".hg"
+end
+
+-- Files that exist while a merge, rebase, cherry-pick or revert is under way.
 local OPERATION_FILES = {
   "MERGE_HEAD",
   "CHERRY_PICK_HEAD",
@@ -1305,35 +1339,38 @@ local OPERATION_FILES = {
   "REBASE_HEAD",
   "rebase-merge/head-name",
   "rebase-apply/head-name",
-  "rebase-merge/msgnum",
-  "rebase-apply/next",
 }
+-- The step a rebase is at.
+local REBASE_STEP_FILES = { "rebase-merge/msgnum", "rebase-apply/next" }
 
 -- List the queue's entries in the background, without taking index.lock.
 -- callback(scan, err): scan.fingerprint changes when the listing, HEAD, the
 -- index, an operation in progress, or a listed file does. scan.operation is ""
--- when no merge, rebase or the like is under way. scan.build() makes the queue from the same
--- output without running git again. `previous` is the last scan: its paths
--- are reused when the output is the same, which skips parsing.
-function M.scan_async(root, opts, previous, callback)
+-- when no merge, rebase or the like is under way. scan.build() makes the queue
+-- from the same output without running git again, and is called at most once.
+-- hint: previous          the last scan; its paths are reused when the output
+--                         is the same, which skips parsing
+--       watch_paths       what live_watch_paths() returned
+--       entries           the entries on screen (used by jj and hg)
+--       unlisted_changed  a file outside them changed (used by jj)
+function M.scan_async(root, opts, hint, callback)
   opts = vim.tbl_extend("force", {}, opts or {})
   if opts.unborn_head then
     -- The first commit may have been made since.
     opts.base = "HEAD"
     opts.unborn_head = nil
   end
-  local index_path = previous and previous.index_path
-  if not index_path then
-    local git_dir = live_dirs(root)
-    if not git_dir then
-      callback(nil, "not a git repository")
-      return
-    end
-    index_path = git_dir .. "/index"
+  local previous = hint.previous
+  local git_dir = hint.watch_paths[1] and hint.watch_paths[1].path or live_dirs(root)
+  if not git_dir then
+    callback(nil, "not a git repository")
+    return
   end
   local operation_paths = {}
-  for index, name in ipairs(OPERATION_FILES) do
-    operation_paths[index] = index_path:gsub("index$", "") .. name
+  for _, names in ipairs({ OPERATION_FILES, REBASE_STEP_FILES }) do
+    for _, name in ipairs(names) do
+      operation_paths[#operation_paths + 1] = git_dir .. "/" .. name
+    end
   end
   local start_generation = generation
 
@@ -1367,12 +1404,13 @@ function M.scan_async(root, opts, previous, callback)
         raw[index] = results[index][1] or ""
       end
       raw = table.concat(raw, "\1")
-      local paths
+      local paths, parsed
       if previous and previous.raw == raw then
         paths = previous.paths
       else
-        paths = { index_path }
-        for _, entry in ipairs((parse_listing(opts, plan, results, start_generation)) or {}) do
+        paths = { git_dir .. "/index" }
+        parsed = vim.F.pack_len(parse_listing(opts, plan, results, start_generation))
+        for _, entry in ipairs(parsed[1] or {}) do
           paths[#paths + 1] = root .. "/" .. entry.path
         end
       end
@@ -1383,10 +1421,14 @@ function M.scan_async(root, opts, previous, callback)
           raw = raw,
           operation = operation:find("[^- ]") and operation or "",
           paths = paths,
-          index_path = index_path,
-          fingerprint = raw .. "\2" .. stats,
+          fingerprint = { raw, stats },
           build = function()
-            local entries, err, snapshot = parse_listing(opts, plan, results, start_generation)
+            local entries, err, snapshot
+            if parsed then
+              entries, err, snapshot = vim.F.unpack_len(parsed)
+            else
+              entries, err, snapshot = parse_listing(opts, plan, results, start_generation)
+            end
             if not entries then
               return nil, err
             end
@@ -1397,6 +1439,21 @@ function M.scan_async(root, opts, previous, callback)
     end)
   end
   run()
+end
+
+-- The end of a scan whose output alone does not show edits to listed files:
+-- adds their stats to the fingerprint (jj, hg).
+local function finish_scan(root, entries, output, build, callback)
+  local paths = {}
+  for index, entry in ipairs(entries or {}) do
+    paths[index] = root .. "/" .. entry.path
+  end
+  process.stat_many_async(paths, function(stats)
+    callback({
+      fingerprint = { output, table.concat(paths, "\n"), stats },
+      build = build,
+    })
+  end)
 end
 
 function M.root(opts)
@@ -2545,12 +2602,12 @@ local function read_git_path(root, name)
 end
 
 function has_in_progress_operation(root)
-  return read_git_path(root, "MERGE_HEAD") ~= nil
-    or read_git_path(root, "CHERRY_PICK_HEAD") ~= nil
-    or read_git_path(root, "REVERT_HEAD") ~= nil
-    or read_git_path(root, "REBASE_HEAD") ~= nil
-    or read_git_path(root, "rebase-merge/head-name") ~= nil
-    or read_git_path(root, "rebase-apply/head-name") ~= nil
+  for _, name in ipairs(OPERATION_FILES) do
+    if read_git_path(root, name) ~= nil then
+      return true
+    end
+  end
+  return false
 end
 
 local function short_commit(root, rev)
@@ -3840,6 +3897,7 @@ M._private = {
 -- Worktree/buffer readers the jj backend reuses (the working copy is plain
 -- files in both systems).
 M._shared = {
+  finish_scan = finish_scan,
   abs_path = abs_path,
   normalize_path = normalize_path,
   read_worktree = read_worktree,

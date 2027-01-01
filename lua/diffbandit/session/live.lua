@@ -3,7 +3,6 @@
 local diff_document = require("diffbandit.diff.document")
 local document = require("diffbandit.util.document")
 local events = require("diffbandit.events")
-local git = require("diffbandit.vcs")
 local keep_view = require("diffbandit.session.keep_view")
 local nvim = require("diffbandit.util.nvim")
 local panel_mod = require("diffbandit.panel")
@@ -125,7 +124,6 @@ end
 -- without a prompt; the buffer's own setting comes back afterwards. A buffer
 -- opened before its file existed needs :edit, because :checktime would ask.
 local function reread_buffer(session, bufnr, created)
-  local had_local = vim.api.nvim_get_option_value("autoread", { buf = bufnr })
   local own = vim.api.nvim_buf_call(bufnr, function()
     return vim.api.nvim_eval("&l:autoread")
   end)
@@ -155,7 +153,7 @@ local function reread_buffer(session, bufnr, created)
         vim.cmd("set autoread<")
       end)
     else
-      vim.api.nvim_set_option_value("autoread", had_local, { buf = bufnr })
+      vim.api.nvim_set_option_value("autoread", own == 1, { buf = bufnr })
     end
   end
   if not ok then
@@ -174,10 +172,6 @@ local function note_unsaved(source, seen)
   end
   nvim.notify_info(string.format("%s changed on disk; your unsaved edits were kept",
     vim.fn.fnamemodify(source.editable.path, ":~:.")))
-end
-
-local function entry_signature(entry)
-  return entry and (tostring(entry.path) .. "\0" .. tostring(entry.old_path)) or nil
 end
 
 local function index_of(queue, entry)
@@ -280,7 +274,7 @@ function M.install(Session)
           -- A pane that is not the file's own buffer needs its source read again.
           if not (bufnr and bufnr == self[side .. "_buf"]) then
             reload = true
-            readerless = readerless or not (source.reread or source.reload)
+            readerless = readerless or not source.reload
           end
         end
       end
@@ -297,12 +291,14 @@ function M.install(Session)
     local next_sources = { left = raw.left, right = raw.right }
     for _, side in ipairs(SIDES) do
       local source = raw[side]
-      local read = source.reread or source.reload
-      if read then
-        local fresh = read()
+      if source.reload then
+        local fresh = source.reload()
         if fresh then
           -- Names a custom queue gave this side.
           fresh.label = source.label
+          if source.read_only then
+            fresh.read_only, fresh.editable = true, nil
+          end
           fresh.ref_label = fresh.ref_label or source.ref_label
           fresh.filetype = fresh.filetype or source.filetype
           next_sources[side] = fresh
@@ -321,35 +317,24 @@ function M.install(Session)
     end
   end
 
-  function Session:live_apply_queue(scan)
-    local old_queue = self.file_queue
+  function Session:live_apply_queue(queue)
     local current = queue_host.current_entry(self)
-    local queue, err = scan.build()
-    if not queue and not git.is_no_changes(err) then
-      return "retry"
-    end
-
-    local index = queue and index_of(queue, current)
+    local index = index_of(queue, current)
     if current and has_unsaved_edits(self) and not (index and keeps_buffer(queue.entries[index], current)) then
       -- Following the file would take the edits off the screen.
       return "wait"
     end
 
-    if not queue then
-      local was_empty = #(old_queue.entries or {}) == 0
-      queue = vim.tbl_extend("force", {}, old_queue, { entries = {}, source_cache = {} })
-      panel_mod.adopt_live_queue(self, queue, 1, scan.operation)
-      if was_empty then
-        return nil
+    if #queue.entries == 0 then
+      if panel_mod.adopt_live_queue(self, queue, 1) then
+        self:show_no_changes()
+        events.emit("DiffBanditQueueChanged", events.queue_data(self))
       end
-      self:show_no_changes()
-      events.emit("DiffBanditQueueChanged", events.queue_data(self))
       return nil
     end
 
     local target = index or math.max(1, math.min(self.file_queue_index or 1, #queue.entries))
-    local list_changed = panel_mod.adopt_live_queue(self, queue, target, scan.operation)
-    local moved = not index or entry_signature(current) ~= entry_signature(queue.entries[target])
+    local list_changed = panel_mod.adopt_live_queue(self, queue, target)
     if not index then
       self:goto_queue_file(target, "top", {
         preserve_focus = true,
@@ -376,9 +361,7 @@ function M.install(Session)
         if not raw_sources(self).left.git_stage_blobs then
           self:refresh_staged_markers()
         end
-        if moved then
-          self:sync_emitted_file(queue_host.current_entry(self))
-        end
+        self:sync_emitted_file(queue_host.current_entry(self))
         self:prefetch_queue_neighbors(self.file_queue_index or target)
       end
     end

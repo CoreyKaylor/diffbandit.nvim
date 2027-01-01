@@ -945,7 +945,11 @@ function Session:setup_autocmds()
           editable.eol_changes = nil
           actions.note_buffer_reload(self, bufnr)
           self.reload_disk_sources = true
-          self:refresh_editable_side(side)
+          if self.live_rereading then
+            self.live_rereading.side = side
+          else
+            self:refresh_editable_side(side)
+          end
         end,
       })
     end
@@ -1385,10 +1389,6 @@ function Session:refresh_editable_side(side, view_before)
   if self.disposed or not (source and source.editable) then
     return
   end
-  if self.live_rereading then
-    self.live_rereading.side = side
-    return
-  end
 
   -- Cancel any armed debounce so the deferred callback does not re-diff again.
   ui.cancel_schedule_once(self, "editable_" .. side .. "_refresh_scheduled")
@@ -1399,7 +1399,7 @@ function Session:refresh_editable_side(side, view_before)
     self.reload_disk_sources = nil
     for _, other in ipairs({ "left", "right" }) do
       local current = sources[other]
-      if current.reload and not current.editable then
+      if current.reload_on_save and not current.editable then
         sources[other] = current.reload() or current
       end
     end
@@ -2535,10 +2535,6 @@ function Session:replace_sources(sources, opts)
   end
   self:note_chunk_anchor()
 
-  local live = package.loaded["diffbandit.host.live"]
-  if live then
-    live.view_changed(self)
-  end
   return true, nil
 end
 

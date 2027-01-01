@@ -152,7 +152,7 @@ do
       local before = assert(scan()).fingerprint
       eq(scan().fingerprint, before, "the same state")
       write(dir .. "/resolve", { "R conf.txt" })
-      eq(scan().fingerprint ~= before, true, "a resolved conflict changes the fingerprint")
+      eq(vim.deep_equal(scan().fingerprint, before), false, "a resolved conflict changes the fingerprint")
       vim.env.DIFFBANDIT_HG_BIN = dir .. "/no-such-hg"
       local found, scan_err = scan()
       eq({ found, scan_err ~= nil }, { nil, true }, "a failed start is reported")
@@ -165,11 +165,7 @@ do
     case("jj lists an edit to a tracked file", function(open)
       local top = dir .. "/jj"
       vim.fn.mkdir(top, "p")
-      local function jj(...)
-        local result = vim.system({ "jj", "--config", "user.name=t", "--config", "user.email=t@example.com", ... },
-          { cwd = top, text = true }):wait()
-        assert(result.code == 0, result.stderr)
-      end
+      local function jj(...) return t.jj(top, ...) end
       jj("git", "init", ".")
       write(top .. "/a.txt", { "a" })
       write(top .. "/b.txt", { "b" })

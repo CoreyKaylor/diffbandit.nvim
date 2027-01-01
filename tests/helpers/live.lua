@@ -1,5 +1,5 @@
--- Shared by the live reload case specs (43, 44). Cases run one after another
--- and report together, so one failure does not hide the rest.
+-- Fixtures shared by the live reload specs (42, 43, 44). Cases run one after
+-- another and report together, so one failure does not hide the rest.
 local M = {}
 
 local uv = vim.uv
@@ -26,6 +26,13 @@ function M.new(name)
     local result = vim.system(cmd, { text = true }):wait()
     assert(result.code == 0, table.concat(cmd, " ") .. ": " .. (result.stderr or ""))
     return vim.trim(result.stdout)
+  end
+
+  function t.jj(root, ...)
+    local cmd = { "jj", "--config", "user.name=t", "--config", "user.email=t@example.com", ... }
+    local result = vim.system(cmd, { cwd = root, text = true }):wait()
+    assert(result.code == 0, result.stderr)
+    return result.stdout
   end
 
   function t.repo(repo_name, files)
