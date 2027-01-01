@@ -10,6 +10,11 @@
 --
 -- Row N + 1 of the list is commits[N] (row 1 is the header); the log walk
 -- (diffbandit.git_log_step) relies on that to keep the cursor in sync.
+--
+-- The history loads in pages. browser.all_commits holds what has been read so
+-- far, browser.commits the rows listed (the same table unless a filter is
+-- on), and browser.more says git has older commits. Nearing the end of the
+-- list reads the next page in the background and adds its rows.
 local git = require("diffbandit.vcs")
 local nvim = require("diffbandit.util.nvim")
 local ui = require("diffbandit.util.ui")
@@ -22,6 +27,11 @@ local M = {}
 
 local WINHL = "Normal:DiffBanditStatus,NormalNC:DiffBanditStatus,CursorLine:DiffBanditCursorLine"
 local DETAILS_DEBOUNCE_MS = 40
+-- Commits measured by one background stats command.
+local STATS_BATCH = 200
+-- A filter searches the history in larger steps than browsing pages through
+-- it, doubling while matches stay too rare to fill the list.
+local SEARCH_MIN, SEARCH_MAX = 1000, 8000
 
 local function ensure_graph_cells(browser)
   if browser.graph_cells == nil and #(browser.commits or {}) > 0 then
@@ -54,21 +64,34 @@ local line_builder = graph_overlay.line_builder
 local pad_right = graph_overlay.pad_right
 local pad_left = graph_overlay.pad_left
 
--- Column widths shared by every row, so the list reads as a table.
-local function measure(browser, width)
-  local widths = { hash = 0, age = 0, added = 0, removed = 0 }
-  local now = os.time()
-  for _, commit in ipairs(browser.commits) do
-    widths.hash = math.max(widths.hash, #(commit.short_hash or ""))
-    widths.age = math.max(widths.age, #M.age(commit.time, now))
-    local stat = browser.stats and browser.stats[commit.hash]
-    if stat and stat.files > 0 then
-      widths.added = math.max(widths.added, #tostring(stat.added) + 1)
-      widths.removed = math.max(widths.removed, #tostring(stat.removed) + 1)
+-- Widen the shared columns to fit rows first..last. Returns true when any
+-- grew, which moves the columns of every other row too.
+local function widen(browser, widths, first, last)
+  local grew = false
+  local function fit(column, size)
+    if size > widths[column] then
+      widths[column] = size
+      grew = true
     end
   end
+  for index = first, last do
+    local commit = browser.commits[index]
+    fit("hash", #(commit.short_hash or ""))
+    fit("age", #M.age(commit.time, widths.now))
+    local stat = browser.stats and browser.stats[commit.hash]
+    if stat and stat.files > 0 then
+      fit("added", #tostring(stat.added) + 1)
+      fit("removed", #tostring(stat.removed) + 1)
+    end
+  end
+  return grew
+end
+
+-- Column widths shared by every row, so the list reads as a table.
+local function measure(browser, width)
+  local widths = { hash = 0, age = 0, added = 0, removed = 0, now = os.time() }
   widths.author = math.min(18, math.max(8, math.floor(width / 6)))
-  widths.now = now
+  widen(browser, widths, 1, #browser.commits)
   return widths
 end
 
@@ -226,95 +249,373 @@ local function paint_kitty_graph(browser)
   })
 end
 
+local function filtering(browser)
+  return (browser.filter or "") ~= ""
+end
+
+local function matches_filter(browser, commit)
+  return graph_overlay.fuzzy_matches(browser.filter, {
+    commit.short_hash,
+    commit.hash,
+    commit.author,
+    table.concat(commit.refs or {}, " "),
+    commit.subject,
+  })
+end
+
 local function apply_filter(browser)
-  local query = vim.trim(browser.filter or "")
-  if query == "" then
+  if not filtering(browser) then
     browser.commits = browser.all_commits
   else
-    local filtered = {}
-    for _, commit in ipairs(browser.all_commits or {}) do
-      local refs_str = table.concat(commit.refs or {}, " ")
-      if graph_overlay.fuzzy_matches(query, {
-        commit.short_hash,
-        commit.hash,
-        commit.author,
-        refs_str,
-        commit.subject,
-      }) then
-        filtered[#filtered + 1] = commit
-      end
-    end
-    browser.commits = filtered
+    browser.commits = vim.tbl_filter(function(commit)
+      return matches_filter(browser, commit)
+    end, browser.all_commits)
   end
   browser.graph_cells = nil
 end
 
-local function render_log(browser)
-  local width = list_width(browser)
-  browser.rendered_width = width
-  local graph_cells = ensure_graph_cells(browser)
-  local gcols = graph_overlay.graph_cols(graph_cells)
-  local widths = measure(browser, width)
-  local scope_tag = browser.opts.all and "all" or "HEAD"
-  local count_label = (browser.filter and browser.filter ~= "")
-    and string.format("%d/%d", #browser.commits, #(browser.all_commits or {}))
-    or tostring(#browser.commits)
-  local header = string.format("Git Log (%s · %s)", count_label, scope_tag)
-  if browser.filter and browser.filter ~= "" then
+-- Rendering -----------------------------------------------------------------
+
+-- Checked when the log is read rather than on each render: it runs git.
+local function update_operation(browser)
+  browser.active_op = git.in_progress_operation and git.in_progress_operation(browser.root) or nil
+end
+
+local function header_text(browser)
+  local more = browser.more and "+" or ""
+  local count_label = #browser.commits .. more
+  if filtering(browser) then
+    count_label = string.format("%d/%d%s", #browser.commits, #browser.all_commits, more)
+  end
+  local header = string.format("Git Log (%s · %s)", count_label, browser.opts.all and "all" or "HEAD")
+  if filtering(browser) then
     header = header .. string.format("  /%s", browser.filter)
   end
-  local active_op = git.in_progress_operation and git.in_progress_operation(browser.root) or nil
-  if active_op then
-    header = header .. string.format("  · ⚡ %s in progress", active_op.label)
+  if browser.active_op then
+    header = header .. string.format("  · ⚡ %s in progress", browser.active_op.label)
+  end
+  if browser.loading then
+    header = header .. (filtering(browser) and " · searching older commits…" or " · loading older commits…")
   end
   if browser.stats_loading then
     header = header .. " · counting changes…"
   end
-  local lines = { header }
-  local marks = { { 0, 0, #header, "DiffBanditStatusAccent" } }
-  for index, commit in ipairs(browser.commits) do
+  return header
+end
+
+-- Replace buffer lines first..last (0-based, last exclusive, -1 for the end)
+-- and their highlights.
+local function write_lines(browser, first, last, lines, marks)
+  nvim.set_buffer_options(browser.buf, { modifiable = true })
+  vim.api.nvim_buf_clear_namespace(browser.buf, browser.ns, first, last)
+  vim.api.nvim_buf_set_lines(browser.buf, first, last, false, lines)
+  for _, mark in ipairs(marks) do
+    vim.api.nvim_buf_set_extmark(browser.buf, browser.ns, mark[1], mark[2], { end_col = mark[3], hl_group = mark[4] })
+  end
+  if first == 0 then
+    keyhelp.place_hint(browser.buf, browser.ns, 0,
+      keyhelp.hint(config_mod.section(browser.config, "navigation").help_key))
+  end
+  nvim.set_buffer_options(browser.buf, { modifiable = false })
+end
+
+local function render_header(browser)
+  local header = header_text(browser)
+  write_lines(browser, 0, 1, { header }, { { 0, 0, #header, "DiffBanditStatusAccent" } })
+end
+
+-- Lines and highlights for commits first..last, appended to lines and marks.
+local function build_rows(browser, first, last, lines, marks)
+  local graph_cells = ensure_graph_cells(browser)
+  for index = first, last do
     local grow = graph_cells and graph_cells.rows and graph_cells.rows[index] or nil
-    local line = build_row(browser, commit, widths, width, grow, gcols)
+    local line = build_row(browser, browser.commits[index], browser.widths, browser.rendered_width, grow,
+      browser.graph_width)
     lines[#lines + 1] = line.text()
     for _, mark in ipairs(line.marks) do
       marks[#marks + 1] = { index, mark[1], mark[2], mark[3] }
     end
   end
+end
+
+local function render_log(browser)
+  local width = list_width(browser)
+  browser.rendered_width = width
+  browser.graph_width = graph_overlay.graph_cols(ensure_graph_cells(browser))
+  browser.widths = measure(browser, width)
+  local header = header_text(browser)
+  local lines = { header }
+  local marks = { { 0, 0, #header, "DiffBanditStatusAccent" } }
+  build_rows(browser, 1, #browser.commits, lines, marks)
   if #browser.commits == 0 then
-    lines[#lines + 1] = (browser.filter and browser.filter ~= "")
-      and ("No commits matching \"" .. browser.filter .. "\" (press <Esc> or / to clear)")
-      or "No commits"
+    lines[#lines + 1] = not filtering(browser) and "No commits"
+      or browser.more and ("Searching for \"" .. browser.filter .. "\"…")
+      or ("No commits matching \"" .. browser.filter .. "\" (press <Esc> or / to clear)")
   end
-  nvim.set_buffer_options(browser.buf, { modifiable = true })
-  vim.api.nvim_buf_set_lines(browser.buf, 0, -1, false, lines)
-  vim.api.nvim_buf_clear_namespace(browser.buf, browser.ns, 0, -1)
-  for _, mark in ipairs(marks) do
-    vim.api.nvim_buf_set_extmark(browser.buf, browser.ns, mark[1], mark[2], { end_col = mark[3], hl_group = mark[4] })
-  end
-  keyhelp.place_hint(browser.buf, browser.ns, 0,
-    keyhelp.hint(config_mod.section(browser.config, "navigation").help_key))
-  nvim.set_buffer_options(browser.buf, { modifiable = false })
+  write_lines(browser, 0, -1, lines, marks)
   paint_kitty_graph(browser)
 end
 
--- Counting every commit's changes is a second, slower walk, so the list
--- shows first and the counts fill in when git finishes.
-local function load_stats(browser)
-  browser.stats_seq = (browser.stats_seq or 0) + 1
-  local seq = browser.stats_seq
-  browser.stats_loading = #browser.commits > 0
-  if not browser.stats_loading then
+-- Draw commits first..last, leaving the other rows alone unless the new ones
+-- need wider columns. Rows past the end of the buffer are added to it.
+local function render_rows(browser, first, last)
+  local graph_width = graph_overlay.graph_cols(ensure_graph_cells(browser))
+  if graph_width ~= browser.graph_width or widen(browser, browser.widths, first, last) then
+    render_log(browser)
     return
   end
-  git.log_stats_async(browser.root, browser.opts, function(stats)
-    if seq ~= browser.stats_seq or not vim.api.nvim_buf_is_valid(browser.buf) then
+  local lines, marks = {}, {}
+  build_rows(browser, first, last, lines, marks)
+  local line_count = vim.api.nvim_buf_line_count(browser.buf)
+  write_lines(browser, first, last + 1 > line_count and -1 or last + 1, lines, marks)
+  render_header(browser)
+  paint_kitty_graph(browser)
+end
+
+-- Counting changes diffs every commit, so the list shows first and the counts
+-- fill in a batch at a time. Counts are kept by hash: a commit's never change.
+local function load_stats(browser)
+  if browser.stats_running or browser.stats_failed then
+    return
+  end
+  local first, last, hashes = nil, nil, {}
+  for index = browser.stats_from or 1, #browser.commits do
+    local hash = browser.commits[index].hash
+    if not browser.stats[hash] then
+      first = first or index
+      last = index
+      hashes[#hashes + 1] = hash
+      if #hashes == STATS_BATCH then
+        break
+      end
+    end
+  end
+  local was_loading = browser.stats_loading
+  browser.stats_loading = first ~= nil
+  if not first then
+    browser.stats_from = #browser.commits + 1
+    if was_loading then
+      render_header(browser)
+    end
+    return
+  end
+  browser.stats_running = true
+  local seq = browser.stats_seq or 0
+  git.log_stats_async(browser.root, { hashes = hashes, pathspecs = browser.opts.pathspecs }, function(stats)
+    for hash, stat in pairs(stats or {}) do
+      browser.stats[hash] = stat
+    end
+    if seq ~= (browser.stats_seq or 0) or not vim.api.nvim_buf_is_valid(browser.buf) then
       return
     end
-    browser.stats_loading = false
-    -- A failed count leaves the list as it was rather than erroring.
-    browser.stats = stats or browser.stats or {}
-    render_log(browser)
+    browser.stats_running = false
+    if not stats then
+      -- A failed count leaves the list as it was rather than erroring.
+      browser.stats_failed = true
+      browser.stats_loading = false
+      render_header(browser)
+      return
+    end
+    browser.stats_from = last + 1
+    render_rows(browser, first, last)
+    load_stats(browser)
   end)
+end
+
+-- Start counting over, for a list whose rows were replaced.
+local function restart_stats(browser)
+  browser.stats_seq = (browser.stats_seq or 0) + 1
+  browser.stats_running = false
+  browser.stats_failed = false
+  browser.stats_from = 1
+  load_stats(browser)
+end
+
+-- Paging --------------------------------------------------------------------
+
+local function page_size(browser)
+  return math.max(1, math.floor(tonumber(log_config(browser.config).page_size) or 200))
+end
+
+-- Options reading `count` commits after the `loaded` newest, within the
+-- log's own max_count, and how many of them are new. A page after the first
+-- starts on the last loaded commit, so a history that moved meanwhile shows.
+local function page_opts(browser, loaded, count)
+  local cap = browser.opts.max_count
+  local wanted = cap and math.max(0, math.min(count, cap - loaded)) or count
+  local overlap = loaded > 0 and 1 or 0
+  return vim.tbl_extend("force", {}, browser.opts, {
+    skip = loaded - overlap,
+    max_count = wanted + overlap,
+  }), wanted
+end
+
+local function set_more(browser, received, wanted)
+  local cap = browser.opts.max_count
+  browser.more = received >= wanted and not (cap and #browser.all_commits >= cap)
+end
+
+local function cancel_load(browser)
+  browser.load_seq = (browser.load_seq or 0) + 1
+  browser.loading = false
+end
+
+-- Read the newest `count` commits, replacing what was loaded.
+local function read_from_top(browser, count)
+  local opts, wanted = page_opts(browser, 0, count)
+  local commits, err = git.log(browser.root, opts)
+  if not commits then
+    return false, err
+  end
+  cancel_load(browser)
+  browser.all_commits = commits
+  set_more(browser, #commits, wanted)
+  apply_filter(browser)
+  return true, nil
+end
+
+-- Add a page to the list. Returns false when it does not continue the loaded
+-- commits because the history changed underneath them.
+local function add_page(browser, page, wanted)
+  local loaded = browser.all_commits
+  local start = 1
+  if #loaded > 0 then
+    if not page[1] or page[1].hash ~= loaded[#loaded].hash then
+      return false
+    end
+    start = 2
+  end
+  local listed = #browser.commits
+  for index = start, #page do
+    loaded[#loaded + 1] = page[index]
+    if browser.commits ~= loaded and matches_filter(browser, page[index]) then
+      browser.commits[#browser.commits + 1] = page[index]
+    end
+  end
+  set_more(browser, #page - start + 1, wanted)
+  if #browser.commits > listed then
+    browser.graph_cells = nil
+  end
+  if listed == 0 then
+    -- Also replaces the line an empty list shows.
+    render_log(browser)
+  elseif #browser.commits > listed then
+    render_rows(browser, listed + 1, #browser.commits)
+  else
+    render_header(browser)
+  end
+  load_stats(browser)
+  return true
+end
+
+local function next_page_size(browser)
+  if not filtering(browser) then
+    return page_size(browser)
+  end
+  local size = browser.search_size or math.max(SEARCH_MIN, page_size(browser))
+  browser.search_size = math.max(size, math.min(size * 2, SEARCH_MAX))
+  return size
+end
+
+local function near_end(browser)
+  local margin = math.floor(page_size(browser) / 2)
+  for _, win in ipairs(M.list_windows(browser)) do
+    local row = math.max(vim.api.nvim_win_get_cursor(win)[1], vim.fn.line("w$", win))
+    if row - 1 + margin >= #browser.commits then
+      return true
+    end
+  end
+  return false
+end
+
+local function row_for_hash(browser, hash)
+  for index, commit in ipairs(browser.commits or {}) do
+    if commit.hash == hash then
+      return index + 1
+    end
+  end
+  return nil
+end
+
+-- Reread a log whose history changed, `extra` commits past what it had,
+-- keeping each window on its commit.
+local function reread(browser, extra)
+  local hashes = {}
+  for _, win in ipairs(M.list_windows(browser)) do
+    local commit = browser.commits[vim.api.nvim_win_get_cursor(win)[1] - 1]
+    hashes[win] = commit and commit.hash
+  end
+  local ok, err = read_from_top(browser, #browser.all_commits + extra)
+  if not ok then
+    browser.more = false
+    nvim.notify_error(tostring(err))
+    render_header(browser)
+    return
+  end
+  render_log(browser)
+  for win, hash in pairs(hashes) do
+    local row = row_for_hash(browser, hash)
+    if row then
+      pcall(vim.api.nvim_win_set_cursor, win, { row, 0 })
+    end
+  end
+  restart_stats(browser)
+end
+
+-- Read the next page in the background when a window nears the end of the
+-- list, and go on until the list reaches past it or the history ends.
+local function load_if_near_end(browser)
+  if browser.disposed or browser.loading or not browser.more or not near_end(browser) then
+    return
+  end
+  browser.loading = true
+  local seq = browser.load_seq or 0
+  local opts, wanted = page_opts(browser, #browser.all_commits, next_page_size(browser))
+  render_header(browser)
+  git.log_async(browser.root, opts, function(page, err)
+    if seq ~= (browser.load_seq or 0) or browser.disposed or not vim.api.nvim_buf_is_valid(browser.buf) then
+      return
+    end
+    browser.loading = false
+    if not page then
+      browser.more = false
+      nvim.notify_error(tostring(err))
+      render_header(browser)
+      return
+    end
+    if not add_page(browser, page, wanted) then
+      reread(browser, wanted)
+    end
+    load_if_near_end(browser)
+  end)
+end
+
+-- The list and row following the last of `commits`, a list this log showed,
+-- reading older commits when they are not loaded yet. Returns nil at the end
+-- of the history. Blocks: a review stepping past the list waits for it.
+function M.after_last(browser, commits)
+  local last = commits[#commits]
+  if browser.disposed or not last then
+    return nil
+  end
+  local row = row_for_hash(browser, last.hash)
+  while row and not browser.commits[row] and browser.more do
+    cancel_load(browser)
+    local opts, wanted = page_opts(browser, #browser.all_commits, next_page_size(browser))
+    local page, err = git.log(browser.root, opts)
+    if not page then
+      nvim.notify_error(tostring(err))
+      return nil
+    end
+    if not add_page(browser, page, wanted) then
+      reread(browser, wanted)
+    end
+    row = row_for_hash(browser, last.hash)
+  end
+  if row and browser.commits[row] then
+    return browser.commits, row
+  end
+  return nil
 end
 
 local function commit_at_cursor(browser)
@@ -612,15 +913,6 @@ local function list_window_options(win)
   })
 end
 
-local function row_for_hash(browser, hash)
-  for index, commit in ipairs(browser.commits or {}) do
-    if commit.hash == hash then
-      return index + 1
-    end
-  end
-  return nil
-end
-
 -- Put every list window's cursor on the commit with this hash.
 function M.sync_cursor(browser, hash)
   local row = row_for_hash(browser, hash)
@@ -632,6 +924,7 @@ function M.sync_cursor(browser, hash)
       pcall(vim.api.nvim_win_set_cursor, win, { row, 0 })
     end
   end
+  load_if_near_end(browser)
 end
 
 function M.dock_for(browser, tabpage)
@@ -682,6 +975,7 @@ function M.dock(browser, hash)
     open_details(browser, dock)
   end
   render_log(browser)
+  load_if_near_end(browser)
   return dock
 end
 
@@ -715,10 +1009,6 @@ function M.open(config, opts, callbacks)
   if not root then
     return nil, root_err
   end
-  local commits, err = git.log(root, opts)
-  if not commits then
-    return nil, err
-  end
 
   local log_opts = log_config(config)
   local keys = log_opts.keys or {}
@@ -728,8 +1018,8 @@ function M.open(config, opts, callbacks)
     root = root,
     opts = vim.tbl_extend("force", {}, opts),
     config = config,
-    all_commits = commits,
-    commits = commits,
+    all_commits = {},
+    commits = {},
     filter = "",
     stats = {},
     details_cache = {},
@@ -739,6 +1029,11 @@ function M.open(config, opts, callbacks)
     return_tabpage = prev_tab,
     ns = vim.api.nvim_create_namespace("DiffBanditGitLog"),
   }
+  local read_ok, err = read_from_top(browser, page_size(browser))
+  if not read_ok then
+    return nil, err
+  end
+  update_operation(browser)
   -- Kept while hidden: a review's dock can be toggled off and back on after
   -- the home pane is gone. dispose_if_unused wipes it once nothing needs it.
   browser.buf = nvim.make_buffer("diffbandit-git-log", nil, { modifiable = false, bufhidden = "hide" })
@@ -828,6 +1123,7 @@ function M.open(config, opts, callbacks)
         paint_kitty_graph(browser)
       end
       schedule_details(browser)
+      load_if_near_end(browser)
     end,
   })
   vim.api.nvim_create_autocmd("CursorMoved", {
@@ -837,12 +1133,14 @@ function M.open(config, opts, callbacks)
       paint_kitty_graph(browser)
       schedule_details(browser)
       browser.schedule_follow()
+      load_if_near_end(browser)
     end,
   })
   vim.api.nvim_create_autocmd("WinScrolled", {
     group = group,
     callback = function()
       paint_kitty_graph(browser)
+      load_if_near_end(browser)
     end,
   })
   vim.api.nvim_create_autocmd("TabEnter", {
@@ -984,34 +1282,62 @@ function M.open(config, opts, callbacks)
     end, tonumber(log_opts.follow_debounce_ms) or 150)
   end
 
+  -- Read the newest `count` commits again and redraw. Returns false, err
+  -- with the list left as it was when they cannot be read.
+  local function reload(count)
+    local ok, reload_err = read_from_top(browser, count)
+    if not ok then
+      return false, reload_err
+    end
+    update_operation(browser)
+    browser.details_cache = {}
+    browser.details_hash = nil
+    render_log(browser)
+    restart_stats(browser)
+    return true, nil
+  end
+
+  local function cursors_to_top()
+    for _, win in ipairs(M.list_windows(browser)) do
+      pcall(vim.api.nvim_win_set_cursor, win, { #browser.commits > 0 and 2 or 1, 0 })
+    end
+  end
+
   local function refresh()
-    local next_commits, refresh_err = git.log(root, browser.opts)
-    if not next_commits then
+    -- As many commits as were loaded, so the cursor's row is still there.
+    local ok, refresh_err = reload(math.max(page_size(browser), #browser.all_commits))
+    if not ok then
       nvim.notify_error(tostring(refresh_err))
       return
     end
-    browser.all_commits = next_commits
-    apply_filter(browser)
-    browser.details_cache = {}
-    browser.details_hash = nil
-    load_stats(browser)
-    render_log(browser)
     for _, win in ipairs(M.list_windows(browser)) do
       local target_row = #browser.commits > 0 and math.min(vim.api.nvim_win_get_cursor(win)[1], #browser.commits + 1) or 1
       pcall(vim.api.nvim_win_set_cursor, win, { math.max(#browser.commits > 0 and 2 or 1, target_row), 0 })
     end
     show_details(browser)
+    load_if_near_end(browser)
   end
 
   function browser.set_filter(query)
+    if not filtering(browser) then
+      browser.browsed = #browser.all_commits
+    end
     browser.filter = vim.trim(query or "")
+    browser.search_size = nil
+    cancel_load(browser)
+    if browser.browsed and #browser.all_commits > browser.browsed then
+      -- Drop what the previous filter's search read: it can be the whole
+      -- history, which is slow to list at once.
+      browser.all_commits = vim.list_slice(browser.all_commits, 1, browser.browsed)
+      browser.more = true
+    end
     apply_filter(browser)
     browser.details_hash = nil
     render_log(browser)
-    for _, win in ipairs(M.list_windows(browser)) do
-      pcall(vim.api.nvim_win_set_cursor, win, { #browser.commits > 0 and 2 or 1, 0 })
-    end
+    cursors_to_top()
+    restart_stats(browser)
     show_details(browser)
+    load_if_near_end(browser)
   end
 
   function browser.toggle_all()
@@ -1068,23 +1394,16 @@ function M.open(config, opts, callbacks)
         browser.opts.rev = trimmed
         browser.opts.all = false
       end
-      local next_commits, rerr = git.log(root, browser.opts)
-      if not next_commits then
+      local ok, rerr = reload(page_size(browser))
+      if not ok then
         browser.opts.rev = prev_rev
         browser.opts.all = prev_all
         nvim.notify_error("revset error: " .. tostring(rerr))
         return
       end
-      browser.all_commits = next_commits
-      apply_filter(browser)
-      browser.details_cache = {}
-      browser.details_hash = nil
-      load_stats(browser)
-      render_log(browser)
-      for _, win in ipairs(M.list_windows(browser)) do
-        pcall(vim.api.nvim_win_set_cursor, win, { #browser.commits > 0 and 2 or 1, 0 })
-      end
+      cursors_to_top()
       show_details(browser)
+      load_if_near_end(browser)
     end)
   end
 
@@ -1542,7 +1861,7 @@ function M.open(config, opts, callbacks)
   end
 
   render_log(browser)
-  if #commits > 0 then
+  if #browser.commits > 0 then
     pcall(vim.api.nvim_win_set_cursor, browser.win, { 2, 0 })
   end
   load_stats(browser)
@@ -1550,6 +1869,7 @@ function M.open(config, opts, callbacks)
     open_details(browser)
     render_log(browser)
   end
+  load_if_near_end(browser)
   return browser, nil
 end
 

@@ -716,11 +716,12 @@ local function build_refs(branch, bookmarks_raw, tags_raw, is_wc_parent)
   return refs
 end
 
-local function parse_log(output, wc_node)
+-- Leaves out the first `skip` records (hg log has no offset of its own).
+local function parse_log(output, wc_node, skip)
   local commits = {}
-  for _, record in ipairs(git._private.split_char(output or "", "\30")) do
+  for index, record in ipairs(git._private.split_char(output or "", "\30")) do
     record = record:gsub("^\n", "")
-    if record ~= "" then
+    if index > (skip or 0) and record ~= "" then
       local f = git._private.split_char(record, "\31")
       local hash = f[1] or ""
       if hash ~= "" then
@@ -748,50 +749,60 @@ local function parse_log(output, wc_node)
   return commits
 end
 
-function M.log(root, opts)
-  opts = opts or {}
-  local args = { "log", "-T", LOG_TEMPLATE }
+-- The revision, count and path arguments shared by the log and its stats pass.
+local function append_log_selection(args, opts)
+  args[#args + 1] = "-r"
   if opts.rev and opts.rev ~= "" then
-    args[#args + 1] = "-r"
     args[#args + 1] = hg_rev(opts.rev)
   elseif not opts.all then
-    args[#args + 1] = "-r"
     args[#args + 1] = "reverse(ancestors(.))"
   else
-    args[#args + 1] = "-r"
     args[#args + 1] = "reverse(all())"
   end
   if opts.max_count then
     args[#args + 1] = "-l"
-    args[#args + 1] = tostring(opts.max_count)
+    args[#args + 1] = tostring(opts.max_count + (opts.skip or 0))
   end
   append_pathspecs(args, opts.pathspecs)
-  local out, err = hg_output(root, args)
+  return args
+end
+
+-- opts: { rev (revset), all, max_count, skip, pathspecs }.
+function M.log(root, opts)
+  opts = opts or {}
+  local out, err = hg_output(root, append_log_selection({ "log", "-T", LOG_TEMPLATE }, opts))
   if not out then
     return nil, err
   end
   local wc_node = M.resolve_single(root, ".")
-  return parse_log(out, wc_node), nil
+  return parse_log(out, wc_node, opts.skip), nil
 end
 
+-- M.log without blocking. callback(commits | nil, err)
+function M.log_async(root, opts, callback)
+  opts = opts or {}
+  hg_async(root, append_log_selection({ "log", "-T", LOG_TEMPLATE }, opts), function(ok, err, out)
+    if not ok then
+      callback(nil, err)
+      return
+    end
+    hg_async(root, { "log", "-r", ".", "-T", "{node}" }, function(wc_ok, _, wc_node)
+      callback(parse_log(out, wc_ok and trim(wc_node) or nil, opts.skip), nil)
+    end)
+  end)
+end
+
+-- Changed-file counts of the commits named by opts.hashes, or of every commit
+-- the log lists without it.
 function M.log_stats_async(root, opts, callback)
   opts = opts or {}
   local args = { "log", "-T", "{node}\\x1f{count(files)}\\x1e" }
-  if opts.rev and opts.rev ~= "" then
-    args[#args + 1] = "-r"
-    args[#args + 1] = hg_rev(opts.rev)
-  elseif not opts.all then
-    args[#args + 1] = "-r"
-    args[#args + 1] = "reverse(ancestors(.))"
+  if opts.hashes then
+    vim.list_extend(args, { "-r", table.concat(opts.hashes, "+") })
+    append_pathspecs(args, opts.pathspecs)
   else
-    args[#args + 1] = "-r"
-    args[#args + 1] = "reverse(all())"
+    append_log_selection(args, opts)
   end
-  if opts.max_count then
-    args[#args + 1] = "-l"
-    args[#args + 1] = tostring(opts.max_count)
-  end
-  append_pathspecs(args, opts.pathspecs)
   hg_async(root, args, function(ok, err, output)
     if not ok then
       callback(nil, err)

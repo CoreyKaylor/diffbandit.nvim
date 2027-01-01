@@ -1360,7 +1360,7 @@ local function parse_log(output)
 end
 
 -- The revision and path arguments shared by the log and its stats pass, so
--- both walk the same commits.
+-- both select the same commits.
 local function append_log_selection(args, opts)
   if opts.all then
     args[#args + 1] = "--exclude=refs/stash"
@@ -1368,6 +1368,9 @@ local function append_log_selection(args, opts)
   end
   if opts.topo_order ~= false then
     args[#args + 1] = "--topo-order"
+  end
+  if (opts.skip or 0) > 0 then
+    args[#args + 1] = "--skip=" .. tostring(opts.skip)
   end
   if opts.max_count then
     args[#args + 1] = "--max-count=" .. tostring(opts.max_count)
@@ -1378,17 +1381,32 @@ local function append_log_selection(args, opts)
   append_pathspecs(args, opts.pathspecs or {})
 end
 
-function M.log(root, opts)
-  opts = opts or {}
+local function log_args(opts)
   local args = { "log" }
   vim.list_extend(args, log_format_args())
   append_log_selection(args, opts)
+  return args
+end
 
-  local output, err = git_output(root, args)
+-- opts: { all, rev, pathspecs, max_count, skip }. skip leaves out the newest
+-- commits, so skip and max_count together read one page of the log.
+function M.log(root, opts)
+  local output, err = git_output(root, log_args(opts or {}))
   if not output then
     return nil, err
   end
   return parse_log(output), nil
+end
+
+-- M.log without blocking. callback(commits | nil, err)
+function M.log_async(root, opts, callback)
+  git_async(root, log_args(opts or {}), function(ok, err, output)
+    if not ok then
+      callback(nil, err)
+      return
+    end
+    callback(parse_log(output), nil)
+  end)
 end
 
 -- " 3 files changed, 12 insertions(+), 4 deletions(-)" -> { files, added, removed }
@@ -1404,8 +1422,9 @@ local function parse_shortstat(line)
   }
 end
 
--- Size of every commit the log lists, measured the way a commit review
--- diffs it (first parent, renames found), so the counts match what opens.
+-- Size of the commits named by opts.hashes, or of every commit the log lists
+-- without it, measured the way a commit review diffs it (first parent,
+-- renames found), so the counts match what opens.
 -- callback(stats_by_hash | nil, err). A commit that changes nothing gets
 -- { files = 0, added = 0, removed = 0 }.
 function M.log_stats_async(root, opts, callback)
@@ -1415,7 +1434,14 @@ function M.log_stats_async(root, opts, callback)
     if diff_merges then
       args[#args + 1] = "--diff-merges=first-parent"
     end
-    append_log_selection(args, opts)
+    if opts.hashes then
+      -- Name the commits rather than walking the history to them again.
+      args[#args + 1] = "--no-walk=unsorted"
+      vim.list_extend(args, opts.hashes)
+      append_pathspecs(args, opts.pathspecs or {})
+    else
+      append_log_selection(args, opts)
+    end
     git_async(root, args, function(ok, err, output)
       if not ok then
         if diff_merges then
@@ -2379,12 +2405,21 @@ local function read_git_path(root, name)
 end
 
 function has_in_progress_operation(root)
-  return read_git_path(root, "MERGE_HEAD") ~= nil
-    or read_git_path(root, "CHERRY_PICK_HEAD") ~= nil
-    or read_git_path(root, "REVERT_HEAD") ~= nil
-    or read_git_path(root, "REBASE_HEAD") ~= nil
-    or read_git_path(root, "rebase-merge/head-name") ~= nil
-    or read_git_path(root, "rebase-apply/head-name") ~= nil
+  -- One rev-parse resolves every path: this runs whenever a log or panel
+  -- loads, and a process per path adds up.
+  local args = { "rev-parse" }
+  for _, name in ipairs({
+    "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD",
+    "rebase-merge/head-name", "rebase-apply/head-name",
+  }) do
+    vim.list_extend(args, { "--git-path", name })
+  end
+  for _, path in ipairs(git_lines(root, args) or {}) do
+    if path ~= "" and vim.fn.filereadable(is_absolute(path) and path or abs_path(root, path)) == 1 then
+      return true
+    end
+  end
+  return false
 end
 
 local function short_commit(root, rev)

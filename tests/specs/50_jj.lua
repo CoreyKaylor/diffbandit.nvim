@@ -228,6 +228,11 @@ else
     assert_eq(log[1].empty, false, "@ still holds the unstaged changes")
     assert_eq(log[2].subject, "add TWO", "The staged commit sits directly under @ with no empty commit between them")
     assert_eq(log[3].subject, "base", "The base commit is untouched")
+    local page
+    vcs.log_async(repo, { rev = "::@", skip = 1, max_count = 1 }, function(commits) page = commits end)
+    vim.wait(5000, function() return page ~= nil end, 15)
+    assert_eq(#page, 1, "log_async reads one page")
+    assert_eq(vim.deep_equal(page[1], log[2]), true, "log_async skips the newest commits")
     assert_eq(show(repo, "@-", "f.txt"), "one\nTWO\nthree\nfour\nfive\n", "Only the staged hunk was committed")
     assert_eq(show(repo, "@", "f.txt"), "one\nTWO\nthree\nfour\nFIVE\n", "Commit keeps @")
     assert_eq(vcs.has_any_staged_changes(repo), false, "Nothing is staged after the commit")

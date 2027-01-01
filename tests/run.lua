@@ -58,6 +58,7 @@ local specs = {
   "50_jj.lua",
   "52_hg.lua",
   "65_workspaces.lua",
+  "66_log_paging.lua",
   "70_history_ops.lua",
   "75_pr_review.lua",
   "80_pager.lua",

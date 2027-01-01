@@ -363,8 +363,12 @@ and commit actions. Branch comparison defaults to a merge-base comparison; use
 `--direct` for an exact ref-to-ref comparison.
 
 The log (`:DiffBandit log`) lists each commit's hash, age, author, lines
-added and removed, refs (branches, tags, `HEAD`), and subject. The counts load
-in the background, so long logs show immediately. A detail pane beside the
+added and removed, refs (branches, tags, `HEAD`), and subject. The history
+loads `git.log.page_size` commits at a time: older ones are read in the
+background as you near the end of the list, and a `+` after the header's count
+means there are more. The line counts load in the background too. `/` filters
+by hash, author, ref or message and searches back through the history until
+the matches fill the list. A detail pane beside the
 list shows the commit under the cursor: full hash, refs, author and committer,
 the whole message, and the files it changes with their line counts. `p`
 toggles the pane (logs narrower than `git.log.details_min_columns` open
@@ -926,6 +930,7 @@ require("diffbandit").setup({
       focus_dock = "L",    -- focus the docked log
     },
     log = {
+      page_size = 200,           -- commits read at a time as you scroll
       details = true,            -- detail pane beside the log
       details_width = 0.4,       -- fraction of the log window it takes
       details_min_columns = 100, -- narrower logs open without it
