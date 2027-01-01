@@ -575,7 +575,7 @@ end
 
 function M.capture_message_lines(session)
   local panel = session.panel or {}
-  if panel.commit_buf and vim.api.nvim_buf_is_valid(panel.commit_buf) then
+  if panel.message_initialized and panel.commit_buf and vim.api.nvim_buf_is_valid(panel.commit_buf) then
     panel.message_lines = commit_message_lines_from_buffer(panel.commit_buf)
   end
   return panel.message_lines or { "" }
