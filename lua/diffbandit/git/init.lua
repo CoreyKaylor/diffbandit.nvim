@@ -1456,6 +1456,16 @@ local function finish_scan(root, entries, output, build, callback)
   end)
 end
 
+-- The options a scan's build() lists with. A view of one file has to name it,
+-- because the current buffer may be another one by then (jj, hg).
+local function scan_queue_opts(root, opts)
+  local path = opts.scope == "current" and (opts.pathspecs or {})[1]
+  if not path then
+    return opts
+  end
+  return vim.tbl_extend("force", opts, { path = abs_path(root, path) })
+end
+
 function M.root(opts)
   opts = opts or {}
   local uv = vim.uv or vim.loop
@@ -3898,6 +3908,7 @@ M._private = {
 -- files in both systems).
 M._shared = {
   finish_scan = finish_scan,
+  scan_queue_opts = scan_queue_opts,
   abs_path = abs_path,
   normalize_path = normalize_path,
   read_worktree = read_worktree,

@@ -411,11 +411,16 @@ local function start()
       if not active then
         return
       end
-      if event.event == "BufModifiedSet" and active.waiting then
-        active.waiting = nil
-        forget_scan(active)
-        mark(true, true)
-      elseif active.held then
+      if event.event == "BufModifiedSet" then
+        -- Undo may have taken away the edits that kept a file from being read.
+        local waiting = active.waiting
+        if waiting then
+          active.waiting = nil
+          forget_scan(active)
+        end
+        mark(true, waiting)
+      end
+      if active.held then
         active.held = nil
         arm(INPUT_PAUSE_MS)
       end
@@ -463,6 +468,22 @@ function M.sync()
   end
 end
 
+-- Say why the list is out of date, once until it is right again.
+local function report(target, err)
+  err = err and err ~= "" and tostring(err) or "unknown error"
+  if target.reported == err then
+    return
+  end
+  target.reported = err
+  nvim.notify_warn("live reload cannot update the file list: " .. err)
+end
+
+local function scan_succeeded(target)
+  target.failures = 0
+  target.build_error = nil
+  target.reported = nil
+end
+
 -- Try again later, less and less often. After MAX_FAILURES only a file event,
 -- a change of tab, or the fallback check starts another scan.
 local function scan_failed(target, err)
@@ -471,8 +492,7 @@ local function scan_failed(target, err)
   target.next_scan = math.max(target.next_scan, now() + delay)
   target.repo_dirty = target.failures < MAX_FAILURES
   if target.failures == MAX_FAILURES then
-    nvim.notify_warn("live reload cannot read the repository; the file list may be out of date"
-      .. (err and err ~= "" and (": " .. tostring(err)) or ""))
+    report(target, err)
   end
 end
 
@@ -511,7 +531,11 @@ local function start_scan(target)
     elseif not (target.scan and vim.deep_equal(target.scan.fingerprint, scan.fingerprint)) then
       target.ready = { scan = scan, before = before }
     else
-      target.failures = 0
+      -- What was held back has been undone.
+      target.ready = nil
+      if not target.build_error then
+        scan_succeeded(target)
+      end
     end
     arm(0)
   end
@@ -561,7 +585,7 @@ local function apply_scan(host, scan)
   local queue, err = scan.build()
   if not queue then
     if not git.is_no_changes(err) then
-      return "retry"
+      return { build_error = tostring(err) }
     end
     queue = vim.tbl_extend("force", {}, host.file_queue, { entries = {}, source_cache = {} })
   end
@@ -595,7 +619,9 @@ step = function()
     end
   end
 
-  if target.repo_dirty and target.queue and not target.scanning and not target.ready and not target.second_step then
+  -- A result held back by the user's input gets old, so scans go on meanwhile.
+  if target.repo_dirty and target.queue and not target.scanning and not target.second_step
+      and (not target.ready or target.ready.held) then
     if time >= target.next_scan then
       start_scan(target)
     else
@@ -609,6 +635,9 @@ step = function()
   local reason = blocked()
   if reason then
     target.held = true
+    if target.ready then
+      target.ready.held = true
+    end
     if reason == "busy" then
       arm(BLOCKED_RETRY_MS)
     end
@@ -616,6 +645,9 @@ step = function()
   end
   target.held = nil
   local wait = INPUT_PAUSE_MS - (time - last_input)
+  if target.ready and wait > 0 then
+    target.ready.held = true
+  end
   if not target.second_step then
     wait = math.max(wait, target.next_apply - time)
   end
@@ -638,6 +670,10 @@ step = function()
         target.host:live_reload_files()
       end)
     end
+  elseif target.ready.held and (target.repo_dirty or target.scanning) then
+    -- The repository changed again while this one was held. Applying it could
+    -- move the user to a file that the next scan would not.
+    target.ready = nil
   else
     local scan, before = target.ready.scan, target.ready.before
     target.ready = nil
@@ -652,11 +688,17 @@ step = function()
       -- It holds the whole listing.
       scan.build = nil
       target.scan = scan
-      if result == "retry" then
-        forget_scan(target)
-        scan_failed(target)
-      else
+      local build_error = type(result) == "table" and result.build_error or nil
+      if not build_error then
+        scan_succeeded(target)
+      elseif build_error == target.build_error then
+        -- Not a passing state. Wait until the repository changes.
         target.failures = 0
+        report(target, build_error)
+      else
+        target.build_error = build_error
+        forget_scan(target)
+        scan_failed(target, build_error)
       end
       if result == "wait" then
         forget_scan(target)

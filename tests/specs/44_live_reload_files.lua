@@ -161,6 +161,88 @@ do
     assert(ok, err)
   end)
 
+  for _, noticed in ipairs({ false, true }) do
+    case("undoing unsaved edits shows the change they held back" .. (noticed and " from :checktime" or ""), function(open)
+      write(dir .. "/undo_l", { "a" })
+      write(dir .. "/undo_r", { "b" })
+      local session = open(t.api.files(dir .. "/undo_l", dir .. "/undo_r"))
+      local buf = session.right_buf
+      vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "mine" })
+      write(dir .. "/undo_r", { "theirs" })
+      wait("the user is told", function() return #t.messages > 0 end)
+      settle()
+      if noticed then
+        vim.cmd("silent! checktime " .. buf)
+      end
+      eq(t.text(buf), "mine", "edits are kept")
+      vim.api.nvim_buf_call(buf, function() vim.cmd("silent undo") end)
+      -- Headless Neovim does not redraw, which is when this event fires.
+      vim.api.nvim_exec_autocmds("BufModifiedSet", { buffer = buf })
+      wait("the change shows", function() return t.text(buf) == "theirs" end)
+      settle()
+      eq(#t.messages, 1, "one message")
+    end)
+  end
+
+  case("line endings, byte order mark and encoding follow the file", function(open)
+    write(dir .. "/format_l", { "a" })
+    write(dir .. "/format_r", { "b" })
+    local session = open(t.api.files(dir .. "/format_l", dir .. "/format_r"))
+    local buf = session.right_buf
+    for _, step in ipairs({
+      { "one\r\ntwo\r\n", "one|two", "dos", false },
+      { "one\nthree\n", "one|three", "unix", false },
+      { "\239\187\191one\n", "one", "unix", true },
+      { "four\n", "four", "unix", false },
+      { "caf\233\n", "caf\195\169", "unix", false, "latin1" },
+      { "th\195\169\n", "th\195\169", "unix", false, "utf-8" },
+    }) do
+      write(dir .. "/format_r", step[1])
+      wait("the pane shows " .. step[2], function() return t.text(buf) == step[2] end)
+      settle()
+      eq(vim.bo[buf].fileformat, step[3], "'fileformat' of " .. step[2])
+      eq(vim.bo[buf].bomb, step[4], "'bomb' of " .. step[2])
+      if step[5] then
+        eq(vim.bo[buf].fileencoding, step[5], "'fileencoding' of " .. step[2])
+      end
+    end
+  end)
+
+  -- A view of one file, from a directory with another file of that name.
+  local function follows_one_file(open, top)
+    write(top .. "/sub/a.txt", { "other" })
+    local cwd = vim.fn.getcwd()
+    vim.cmd("edit " .. top .. "/a.txt")
+    vim.cmd("cd " .. top .. "/sub")
+    local ok, err = pcall(function()
+      local session = open(t.api.git({ scope = "current" }))
+      write(top .. "/a.txt", { "A2" })
+      wait("the pane follows", function() return t.text(session.right_buf) == "A2" end)
+      live.check_now()
+      settle()
+      eq(t.names(session), "a.txt", "the same file is listed")
+    end)
+    vim.cmd("cd " .. cwd)
+    assert(ok, err)
+  end
+
+  if vim.fn.executable("hg") == 1 then
+    case("hg keeps to the one file a view was opened for", function(open)
+      local top = dir .. "/hg_current"
+      vim.fn.mkdir(top, "p")
+      local function hg(...)
+        local result = vim.system({ "hg", "--config", "ui.username=t", ... }, { cwd = top, text = true }):wait()
+        assert(result.code == 0, result.stderr)
+      end
+      hg("init")
+      write(top .. "/a.txt", { "a" })
+      write(top .. "/b.txt", { "b" })
+      hg("commit", "-qAm", "base")
+      write(top .. "/a.txt", { "A" })
+      follows_one_file(open, top)
+    end)
+  end
+
   if vim.fn.executable("jj") == 1 then
     case("jj lists an edit to a tracked file", function(open)
       local top = dir .. "/jj"
@@ -176,6 +258,46 @@ do
       write(top .. "/b.txt", { "B" })
       wait("the edited file appears", function() return t.names(session) == "a.txt,b.txt" end)
       settle()
+    end)
+
+    local function jj_repo(name)
+      local top = dir .. "/" .. name
+      vim.fn.mkdir(top, "p")
+      t.jj(top, "git", "init", ".")
+      write(top .. "/a.txt", { "a" })
+      write(top .. "/b.txt", { "b" })
+      t.jj(top, "commit", "-m", "base")
+      return top
+    end
+
+    case("jj keeps to the one file a view was opened for", function(open)
+      local top = jj_repo("jj_current")
+      write(top .. "/a.txt", { "A" })
+      follows_one_file(open, top)
+    end)
+
+    case("jj watches the shared repository of a second workspace", function()
+      local top = jj_repo("jj_main")
+      t.jj(top, "workspace", "add", dir .. "/jj_second")
+      eq(require("diffbandit.jj").live_watch_paths(dir .. "/jj_second")[1].path,
+        top .. "/.jj/repo/op_heads/heads", "the path that file events report")
+    end)
+
+    case("a jj view is editable again after a merge", function()
+      local jj = require("diffbandit.jj")
+      local top = jj_repo("jj_merge")
+      for _, side in ipairs({ "one", "two" }) do
+        t.jj(top, "new", 'description(substring:"base")', "-m", side)
+        write(top .. "/a.txt", { side })
+      end
+      t.jj(top, "new", 'description(substring:"one")', 'description(substring:"two")', "-m", "merged")
+      local queue = assert(jj.queue({ root = top }))
+      eq(queue.opts.read_only, true, "a merge is read-only")
+      t.jj(top, "new", 'description(substring:"base")', "-m", "after")
+      write(top .. "/b.txt", { "B" })
+      queue = assert(jj.queue(queue.opts))
+      eq(t.names({ file_queue = queue }), "b.txt", "the list")
+      eq(queue.opts.read_only, nil, "the view is editable")
     end)
   end
 

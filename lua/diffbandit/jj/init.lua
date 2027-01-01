@@ -568,6 +568,8 @@ function M.live_watch_paths(root)
       repo = root .. "/.jj/" .. repo
     end
   end
+  -- File events name resolved paths, and this one may contain "..".
+  repo = (vim.uv or vim.loop).fs_realpath(repo) or repo
   return { { path = repo .. "/op_heads/heads", prefix = ".jj/repo/op_heads/heads/" } }
 end
 
@@ -605,7 +607,7 @@ function M.scan_async(root, opts, hint, callback)
       return
     end
     shared.finish_scan(root, hint.entries, results[1][1], function()
-      return M.queue(opts)
+      return M.queue(shared.scan_queue_opts(root, opts))
     end, callback)
   end)
 end
@@ -614,6 +616,12 @@ function M.queue(opts, config)
   local normalized, normalize_err = normalize_opts(opts, config)
   if not normalized then
     return nil, normalize_err
+  end
+  if normalized.jj_working_copy_merge then
+    -- These options come from a queue made while @ was a merge. It may not be
+    -- one anymore.
+    normalized.read_only = normalized.jj_working_copy_merge.read_only
+    normalized.jj_working_copy_merge = nil
   end
   local uv = vim.uv or vim.loop
   local name = vim.api.nvim_buf_get_name(0)
@@ -646,8 +654,8 @@ function M.queue(opts, config)
   if working_copy_merge then
     -- @ is a merge (e.g. `jj new A B`): there is no single parent tree to
     -- diff or stage against, so the review lists only its conflicts.
+    normalized.jj_working_copy_merge = { read_only = normalized.read_only }
     normalized.read_only = true
-    normalized.jj_working_copy_merge = true
     entries = {}
   else
     local _, range_err = resolve_range(root, normalized)

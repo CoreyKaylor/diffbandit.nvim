@@ -130,6 +130,11 @@ do
       assert_eq(text(session.right_buf), "mine", "unsaved edits are kept")
     end)
     vim.bo[session.right_buf].modified = false
+    vim.api.nvim_exec_autocmds("BufModifiedSet", { buffer = session.right_buf })
+    wait("the change shows once the edits are gone", function()
+      return text(session.right_buf) == "theirs"
+    end)
+    settle()
 
     -- Nothing changed: no repaint.
     local paints = count_calls(session, "replace_sources", function()

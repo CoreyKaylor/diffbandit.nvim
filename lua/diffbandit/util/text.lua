@@ -36,6 +36,15 @@ local function default_format()
   return { eol = true, line_ending = nil, bom = false }
 end
 
+--- Whether the bytes are valid UTF-8 (surrogates and overlong forms are not
+--- looked for).
+function M.is_utf8(value)
+  local rest = value:gsub("[\240-\244][\128-\191][\128-\191][\128-\191]", " ")
+    :gsub("[\224-\239][\128-\191][\128-\191]", " ")
+    :gsub("[\194-\223][\128-\191]", " ")
+  return rest:find("[\128-\255]") == nil
+end
+
 function M.decode(value)
   if not value or value == "" then
     return {}, default_format()

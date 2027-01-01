@@ -204,5 +204,110 @@ do
     eq(live.status().fallback, 300, "the fallback takes over from a watch that keeps breaking")
   end)
 
+  case("an entry keeps its disabled actions until it is loaded again", function(open)
+    local repo = t.repo("disabled", { ["a.bin"] = "a\0a\n" })
+    write(repo .. "/a.bin", "b\0b\n")
+    local session = open(t.api.git({ root = repo }))
+    eq(session.file_queue.entries[1].actions_enabled, false, "no actions on a hex view")
+    write(repo .. "/a.bin", "text\n")
+    local queue = assert(require("diffbandit.git").queue(session.file_queue.opts))
+    local second_step = session:live_apply_queue(queue)
+    eq(session.file_queue, queue, "the new list is in place")
+    eq(queue.entries[1].actions_enabled, false, "no actions while the panes show hex")
+    second_step()
+    eq(queue.entries[1].classified, true, "loading decides again")
+  end)
+
+  case("the disk snapshot belongs to the text in the buffer", function(open)
+    local repo = t.repo("snapshot", { ["a.txt"] = { "a" } })
+    write(repo .. "/a.txt", { "A" })
+    local session = open(t.api.git({ root = repo }))
+    local editable = session.right.editable
+    require("diffbandit.util.document").update_disk_snapshot(editable)
+    t.in_insert_mode(function()
+      write(repo .. "/a.txt", { "theirs" })
+      local second_step = session:live_apply_queue(assert(require("diffbandit.git").queue(session.file_queue.opts)))
+      second_step()
+      eq(t.text(vim.fn.bufnr(repo .. "/a.txt")), "A", "the buffer is still old")
+      eq(session.right.editable.disk_snapshot, "A\n", "hunk actions can tell that the file changed")
+    end)
+    wait("the buffer follows", function() return t.text(session.right_buf) == "theirs" end)
+    settle()
+    eq(session.right.editable.disk_snapshot, "theirs\n", "and then the snapshot does")
+  end)
+
+  case("a file that leaves and returns during Insert mode stays open", function(open)
+    local repo = t.repo("returns", { ["a.txt"] = { "a" }, ["b.txt"] = { "b" }, ["c.txt"] = { "c" } })
+    for _, name in ipairs({ "a", "b", "c" }) do
+      write(repo .. "/" .. name .. ".txt", { name:upper() })
+    end
+    local session = open(t.api.git({ root = repo, mode = "all" }))
+    session:goto_queue_file(2, "top")
+    settle()
+    t.in_insert_mode(function()
+      local scans = live.stats.scans
+      write(repo .. "/b.txt", { "b" })
+      wait("a scan runs", function() return live.stats.scans > scans end)
+      vim.wait(500)
+      write(repo .. "/b.txt", { "B2" })
+      vim.wait(50)
+    end)
+    wait("the pane follows", function() return t.text(session.right_buf) == "B2" end)
+    settle()
+    eq(t.names(session), "a.txt,b.txt,c.txt", "the list")
+    eq(session.file_queue.entries[session.file_queue_index].path, "b.txt", "the same file is open")
+  end)
+
+  case("a list that cannot be built is reported with its reason", function(open)
+    local repo = t.repo("unbuildable", { ["a.txt"] = { "a" }, ["b.txt"] = { "b" } })
+    write(repo .. "/a.txt", { "A" })
+    local session = open(t.api.git({ root = repo, mode = "all" }))
+    local backend = require("diffbandit.git")
+    local scan_async, retry_ms = backend.scan_async, live.failed_retry_ms
+    live.failed_retry_ms = 40
+    local builds = 0
+    backend.scan_async = function(_, _, _, callback)
+      vim.schedule(function()
+        callback({
+          fingerprint = { "same" },
+          build = function()
+            builds = builds + 1
+            return nil, "no single parent"
+          end,
+        })
+      end)
+    end
+    local ok, err = pcall(function()
+      write(repo .. "/b.txt", { "B" })
+      wait("the user is told", function() return #t.messages > 0 end)
+      settle()
+      eq(t.messages[1]:find("no single parent", 1, true) ~= nil, true, "the reason")
+      eq(builds, 2, "one retry")
+      live.check_now()
+      settle()
+      eq(builds, 2, "no build while the repository is the same")
+      eq(#t.messages, 1, "one message")
+    end)
+    backend.scan_async, live.failed_retry_ms = scan_async, retry_ms
+    assert(ok, err)
+    write(repo .. "/b.txt", { "B2" })
+    wait("the list follows again", function() return t.names(session) == "a.txt,b.txt" end)
+  end)
+
+  case("the open file is followed when its rename is undone", function(open)
+    local repo = t.repo("unrename", { ["m.txt"] = { "a", "b", "c", "d", "e" }, ["p.txt"] = { "p" } })
+    write(repo .. "/p.txt", { "P" })
+    t.git(repo, "mv", "m.txt", "z.txt")
+    write(repo .. "/z.txt", { "a", "b", "c", "d", "E" })
+    local session = open(t.api.git({ root = repo, mode = "all" }))
+    eq(t.names(session), "p.txt,z.txt", "the renamed file comes last")
+    session:goto_queue_file(2, "top")
+    settle()
+    t.git(repo, "mv", "z.txt", "m.txt")
+    wait("the list follows", function() return t.names(session) == "m.txt,p.txt" end)
+    settle()
+    eq(session.file_queue.entries[session.file_queue_index].path, "m.txt", "the same file is open")
+  end)
+
   t.finish()
 end

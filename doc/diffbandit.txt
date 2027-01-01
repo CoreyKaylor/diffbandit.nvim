@@ -1046,9 +1046,9 @@ hg, and the commit panel. Other views are refreshed by hand.
 
 A buffer without unsaved edits is re-read, whatever 'autoread' says, and |u|
 undoes the re-read, also in files longer than 'undoreload'. A buffer with
-unsaved edits is never touched; you get a
-message instead. Reloads wait for a pause in typing and scrolling, and only
-the current tab is watched.
+unsaved edits is never touched; you get a message instead, and the file is
+read once the edits are undone. Reloads wait for a pause in typing and
+scrolling, and only the current tab is watched.
 
 `debounce_ms` is the quiet time after a file event before checking what
 changed. `fallback_interval_ms` is an extra check used where file events cannot

@@ -1137,7 +1137,8 @@ require("diffbandit").setup({
   are refreshed by hand as before.
 - A buffer without unsaved edits is re-read, whatever `'autoread'` says, and
   `u` undoes the re-read, also in files longer than `'undoreload'`. **A buffer
-  with unsaved edits is never touched**; you get a message instead.
+  with unsaved edits is never touched**; you get a message instead, and the
+  file is read once the edits are undone.
 - Reloads wait until you have paused typing and scrolling, and only the current
   tab is watched. Repository scans for Git run in the background.
 - On Linux, file events cannot cover a whole directory tree, so a check every

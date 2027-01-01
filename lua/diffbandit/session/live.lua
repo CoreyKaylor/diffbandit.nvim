@@ -81,7 +81,9 @@ local function show_sources(session, sources)
     local old, new = shown[side].editable, sources[side].editable
     local edited = unsaved(shown[side])
     if old and new and old.path == new.path then
-      if not edited then
+      -- A loaded buffer that still holds older text keeps its snapshot, which
+      -- is what makes hunk actions refuse to write that text.
+      if not edited and (not loaded_buffer(shown[side]) or matches_disk(shown[side])) then
         -- The buffer does not know: Smart View may show this side without it.
         old.disk_snapshot = new.disk_snapshot or (old.disk_snapshot and new.loaded_text) or old.disk_snapshot
         old.loaded_text = new.loaded_text or old.loaded_text
@@ -120,10 +122,41 @@ local function show_sources(session, sources)
   return true
 end
 
+local function has_item(list, item)
+  return ("," .. list .. ","):find("," .. item .. ",", 1, true) ~= nil
+end
+
+-- Whether the file changed line endings, byte order mark or encoding.
+-- :checktime reads it the way the buffer was read before, and the next :write
+-- would bring the old format back.
+local function format_changed(bufnr, path)
+  local raw = document.disk_text(path)
+  local bo = vim.bo[bufnr]
+  if not raw or bo.binary then
+    return false
+  end
+  local _, format = text.decode(raw)
+  if format.line_ending then
+    local wanted = format.line_ending == "crlf" and "dos" or "unix"
+    if bo.fileformat ~= wanted and has_item(vim.o.fileformats, wanted) then
+      return true
+    end
+  end
+  local utf8 = bo.fileencoding == "" or bo.fileencoding == "utf-8"
+  if utf8 and format.bom ~= bo.bomb then
+    return true
+  end
+  return raw:find("[\128-\255]") ~= nil and text.is_utf8(raw) ~= utf8
+    and (utf8 or has_item(vim.o.fileencodings, "utf-8"))
+end
+
 -- Re-read a buffer without unsaved edits. 'autoread' makes :checktime do so
--- without a prompt; the buffer's own setting comes back afterwards. A buffer
--- opened before its file existed needs :edit, because :checktime would ask.
-local function reread_buffer(session, bufnr, created)
+-- without a prompt; the buffer's own setting comes back afterwards. With
+-- `edit`, :edit is used instead. It reads the file as if for the first time,
+-- but makes language servers and Treesitter start over.
+-- Returns whether the buffer was read.
+local function reread_buffer(session, bufnr, edit)
+  local tick = vim.api.nvim_buf_get_changedtick(bufnr)
   local own = vim.api.nvim_buf_call(bufnr, function()
     return vim.api.nvim_eval("&l:autoread")
   end)
@@ -136,7 +169,7 @@ local function reread_buffer(session, bufnr, created)
   local undoreload = vim.o.undoreload
   vim.o.undoreload = -1
   local ok, err
-  if created then
+  if edit then
     ok, err = pcall(vim.api.nvim_buf_call, bufnr, function()
       vim.cmd("silent keepalt keepjumps edit")
     end)
@@ -162,6 +195,25 @@ local function reread_buffer(session, bufnr, created)
   if refresh.side and not session.disposed then
     session:refresh_editable_side(refresh.side, view_before)
   end
+  return vim.api.nvim_buf_is_valid(bufnr) and vim.api.nvim_buf_get_changedtick(bufnr) ~= tick
+end
+
+-- Bring the buffer of a source up to date with its file. `created` is set when
+-- the buffer was opened before its file existed, where :checktime would ask.
+local function update_buffer(session, source, bufnr, created)
+  local editable = source.editable
+  local read = reread_buffer(session, bufnr, created or format_changed(bufnr, editable.path))
+  if not read and not session.disposed and not matches_disk(source)
+      and editable.disk_snapshot ~= document.disk_text(editable.path) then
+    -- Neovim noticed this change earlier, while the buffer had unsaved edits,
+    -- and :checktime does not look at the same change twice.
+    read = reread_buffer(session, bufnr, true)
+  end
+  if read then
+    -- Smart View shows a side without its buffer, so nothing else does this.
+    document.update_disk_snapshot(editable)
+  end
+  source.missing_on_disk = nil
 end
 
 -- seen: the file was checked before, so a new stat means it was written.
@@ -182,6 +234,12 @@ local function index_of(queue, entry)
   end
   for index, candidate in ipairs(queue.entries or {}) do
     if entry and candidate.old_path and candidate.old_path == entry.path then
+      return index
+    end
+  end
+  -- A rename that was undone.
+  for index, candidate in ipairs(queue.entries or {}) do
+    if entry and entry.old_path and entry.status ~= "C" and candidate.path == entry.old_path then
       return index
     end
   end
@@ -239,10 +297,12 @@ function M.install(Session)
       local path = source_path(raw[side])
       if path and path ~= "" then
         local key = stat_key(path)
-        if self.live_stats[path] == nil and matches_disk(raw[side]) then
+        local pane = side .. ":" .. path
+        if self.live_stats[pane] == nil and matches_disk(raw[side]) then
           -- A file that just came on screen, and is current.
-          self.live_stats[path] = key
-        elseif self.live_stats[path] ~= key then
+          self.live_stats[pane] = key
+        elseif self.live_stats[pane] ~= key
+            and not (unsaved(raw[side]) and self.live_skipped and self.live_skipped[pane] == key) then
           return true
         end
       end
@@ -253,23 +313,35 @@ function M.install(Session)
   function Session:live_reload_files()
     local raw = raw_sources(self)
     local previous = self.live_stats or {}
+    -- Changes not read because of unsaved edits. live_stats stays behind for
+    -- these, so that the file is read once the edits are gone.
+    local skipped = self.live_skipped or {}
+    self.live_skipped = skipped
     local stats = {}
     local reload, readerless = false, false
     for _, side in ipairs(SIDES) do
       local source = raw[side]
       local path = source_path(source)
       if path then
-        stats[path] = stat_key(path)
-        if stats[path] ~= previous[path] then
+        local pane = side .. ":" .. path
+        local key, before = stat_key(path), previous[pane]
+        local edited = unsaved(source)
+        stats[pane] = key
+        if edited and key ~= before then
+          stats[pane] = before
+        end
+        if key ~= before and not (edited and skipped[pane] == key) then
           local bufnr = loaded_buffer(source)
-          if unsaved(source) then
-            note_unsaved(source, previous[path] ~= nil)
-          elseif bufnr and stats[path] ~= "-" then
-            local editable = source.editable
-            local created = previous[path] == "-"
-              or previous[path] == nil and not (editable.disk_snapshot or editable.loaded_text)
-            reread_buffer(self, bufnr, created)
-            source.missing_on_disk = nil
+          if edited then
+            note_unsaved(source, before ~= nil or skipped[pane] ~= nil)
+            skipped[pane] = key
+          else
+            skipped[pane] = nil
+            if bufnr and key ~= "-" then
+              local editable = source.editable
+              update_buffer(self, source, bufnr,
+                before == "-" or before == nil and not (editable.disk_snapshot or editable.loaded_text))
+            end
           end
           -- A pane that is not the file's own buffer needs its source read again.
           if not (bufnr and bufnr == self[side .. "_buf"]) then
@@ -331,6 +403,16 @@ function M.install(Session)
         events.emit("DiffBanditQueueChanged", events.queue_data(self))
       end
       return nil
+    end
+
+    if index then
+      -- The panes show the current entry until the second step, so what may be
+      -- done with them stays the same until then. Loading decides again.
+      local entry = queue.entries[index]
+      if entry.actions_enabled == nil and not entry.classified then
+        entry.actions_enabled = current.actions_enabled
+        entry.actions_disabled_reason = current.actions_disabled_reason
+      end
     end
 
     local target = index or math.max(1, math.min(self.file_queue_index or 1, #queue.entries))

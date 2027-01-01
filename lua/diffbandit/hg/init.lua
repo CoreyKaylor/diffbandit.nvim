@@ -570,7 +570,7 @@ function M.scan_async(root, opts, hint, callback)
     end
     local output = table.concat({ results[1][1], results[2][1], results[3][1] }, "\2")
     shared.finish_scan(root, hint.entries, output, function()
-      return M.queue(opts)
+      return M.queue(shared.scan_queue_opts(root, opts))
     end, callback)
   end, { cwd = root, env = { HGPLAIN = "1" } })
 end
