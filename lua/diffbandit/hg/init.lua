@@ -536,6 +536,45 @@ local function normalize_opts(opts, config)
   return opts, nil
 end
 
+function M.live_watch_paths(root)
+  return {
+    { path = root .. "/.hg", prefix = ".hg/" },
+    -- Exists only while a merge is unfinished.
+    { path = root .. "/.hg/merge", prefix = ".hg/merge/" },
+  }
+end
+
+-- See git's live_event.
+function M.live_event(name)
+  local hg_name = name:match("^%.hg/(.*)")
+  if hg_name then
+    return hg_name == "dirstate" or hg_name == "branch" or hg_name:find("^bookmarks") ~= nil
+      or hg_name:find("^merge") ~= nil
+  end
+  return git.live_event(name)
+end
+
+-- Live reload's background check (see git's scan_async). build() runs the
+-- usual blocking queue build.
+function M.scan_async(root, opts, hint, callback)
+  process.run_many_async({
+    build_cmd({ "status", "-mardu" }),
+    build_cmd({ "log", "-r", ".", "-T", "{node} {branch}" }),
+    build_cmd({ "resolve", "--list" }),
+  }, function(results)
+    for _, result in ipairs(results) do
+      if not result[1] then
+        callback(nil, result[2])
+        return
+      end
+    end
+    local output = table.concat({ results[1][1], results[2][1], results[3][1] }, "\2")
+    shared.finish_scan(root, hint.entries, output, function()
+      return M.queue(shared.scan_queue_opts(root, opts))
+    end, callback)
+  end, { cwd = root, env = { HGPLAIN = "1" } })
+end
+
 function M.queue(opts, config)
   local normalized, normalize_err = normalize_opts(opts, config)
   if not normalized then

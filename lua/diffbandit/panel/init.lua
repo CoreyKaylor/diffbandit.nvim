@@ -754,6 +754,115 @@ function M.refresh_git_queue(session, opts)
   return true, nil
 end
 
+local function staged_count(states)
+  local count = 0
+  for _, state in pairs(states or {}) do
+    if state == "staged" or state == "partial" then
+      count = count + 1
+    end
+  end
+  return count
+end
+
+local function same_entries(a, b)
+  a, b = a or {}, b or {}
+  if #a ~= #b then
+    return false
+  end
+  for index, entry in ipairs(a) do
+    local other = b[index]
+    if entry.path ~= other.path or entry.old_path ~= other.old_path
+        or entry.status ~= other.status or entry.raw_status ~= other.raw_status then
+      return false
+    end
+  end
+  return true
+end
+
+-- Adopt a queue that live reload built, without asking the user anything or
+-- moving them: the selected row is kept by name, and a commit message being
+-- written is left alone. queue.operation names the state of a merge, rebase or
+-- the like ("" when there is none, nil when the backend does not say).
+-- Returns whether the file list changed.
+function M.adopt_live_queue(session, queue, index)
+  local previous = session.file_queue or {}
+  local changed = not same_entries(previous.entries, queue.entries)
+  session.file_queue = queue
+  session.file_queue_index = index
+  queue.index = index
+  queue.normal_opts = previous.normal_opts
+
+  local panel = session.panel
+  if not panel then
+    return changed
+  end
+  local before = panel.stage_states or {}
+  local states = M.refresh_stage_states(session)
+  local banner_changed = false
+  local operation = queue.operation
+  if operation then
+    local shown = false
+    for _, row in ipairs(panel.rows or {}) do
+      shown = shown or row.type == "op_banner"
+    end
+    banner_changed = shown ~= (operation ~= "") or (shown and panel.live_operation ~= operation)
+    panel.live_operation = operation
+  end
+  if not changed and not banner_changed and vim.deep_equal(before, states) then
+    for _, row in ipairs(panel.rows or {}) do
+      if row.type == "file" then
+        row.entry = queue.entries[row.index] or row.entry
+      end
+    end
+    return false
+  end
+
+  local row, line = selected_row(session)
+  local view = line and vim.api.nvim_win_call(panel.nav_win, vim.fn.winsaveview) or nil
+  local focused = panel.nav_win == vim.api.nvim_get_current_win()
+  M.render_nav(session, nil, { target_row = line })
+  if line and (focused or index == 0) then
+    for candidate_index, candidate in ipairs(panel.rows) do
+      local same = row and candidate.type == row.type and candidate.group == row.group
+        and (row.type == "file" and candidate.entry.path == row.entry.path
+          or row.type ~= "file" and candidate.key == row.key)
+      if same then
+        line = candidate_index
+        break
+      end
+    end
+    set_nav_cursor(session, line)
+  end
+  if view then
+    vim.api.nvim_win_call(panel.nav_win, function()
+      vim.fn.winrestview({ topline = view.topline, leftcol = view.leftcol })
+    end)
+  end
+
+  if staged_count(before) ~= staged_count(states) then
+    if panel.commit_win and panel.commit_win == vim.api.nvim_get_current_win() then
+      -- render_commit rewrites the buffer: wait until the user leaves it.
+      if not panel.live_commit_autocmd then
+        panel.live_commit_autocmd = vim.api.nvim_create_autocmd("WinLeave", {
+          buffer = panel.commit_buf,
+          once = true,
+          callback = function()
+            panel.live_commit_autocmd = nil
+            vim.schedule(function()
+              if not session.disposed then
+                M.render_commit(session)
+              end
+            end)
+          end,
+        })
+      end
+    else
+      M.render_commit(session)
+    end
+  end
+  return changed
+end
+
 local function escape_gitignore_path(path)
   path = tostring(path or ""):gsub("\\", "/")
   path = path:gsub("([%*%?%[%]])", "\\%1")
@@ -1108,14 +1217,8 @@ function M.render_commit(session)
     nvim.set_buffer_options(panel.commit_buf, { modifiable = false })
     return
   end
-  local staged_count = 0
-  for _, state in pairs(panel.stage_states or {}) do
-    if state == "staged" or state == "partial" then
-      staged_count = staged_count + 1
-    end
-  end
   local amend = panel.amend and "on" or "off"
-  local status_line = string.format("Amend: %s    Staged files: %d", amend, staged_count)
+  local status_line = string.format("Amend: %s    Staged files: %d", amend, staged_count(panel.stage_states))
   local message_label_chunks = { { "Commit message:", "DiffBanditStatus" } }
   if panel.validation_message and panel.validation_message ~= "" then
     message_label_chunks[#message_label_chunks + 1] = {

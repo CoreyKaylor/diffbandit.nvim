@@ -1116,6 +1116,41 @@ terminal's background to tune the bands to it exactly. `ui.theme.transparent = t
 see-through panes on an opaque theme, and `false` paints `ui.theme.background`
 (or the fallback) instead.
 
+### Live reload
+
+Diffs and the commit panel can follow changes made outside Neovim, such as a
+formatter, a coding agent, or `git add` in another terminal. It is off by
+default:
+
+```lua
+require("diffbandit").setup({
+  live_reload = {
+    enabled = true,
+    debounce_ms = 100,           -- quiet time after a file event
+    fallback_interval_ms = 5000, -- see below; 0 disables it
+  },
+})
+```
+
+- It covers two-file diffs, `:DiffBandit orig`, working-tree diffs in Git, jj and
+  hg, and the commit panel. Merge, folder, log, branch, revision and PR views
+  are refreshed by hand as before.
+- A buffer without unsaved edits is re-read, whatever `'autoread'` says, and
+  `u` undoes the re-read, also in files longer than `'undoreload'`. **A buffer
+  with unsaved edits is never touched**; you get a message instead, and the
+  file is read once the edits are undone.
+- Reloads wait until you have paused typing and scrolling, and only the current
+  tab is watched. Repository scans for Git run in the background.
+- On Linux, file events cannot cover a whole directory tree, so a check every
+  `fallback_interval_ms` finds changes in directories that are not watched.
+- In a jj repository, a change to a file that is not in the list yet snapshots
+  the working copy, as any `jj` command does, and that records an operation.
+  Where file events miss the change, it appears after the next `jj` command or
+  `R`.
+- If the repository cannot be read several times in a row, you get a message and
+  scans stop until something changes again.
+- In very large jj and hg repositories a reload can pause Neovim, like `R`.
+
 ### Image connectors (Kitty graphics)
 
 With `ui.connector_renderer = "auto"` (the default), DiffBandit probes the
@@ -1274,7 +1309,8 @@ current hunk into it as an ordinary edit, `u` undoes it and `:w` saves.
 With `editable_left = true` the left pane is the real file buffer too, and
 `<<` copies the current right hunk into it. Each action changes only its
 target buffer; unsaved buffers survive closing the view. If a file changes on
-disk after it was read, hunk actions into it stop until you reload it (`:e`).
+disk after it was read, hunk actions into it stop until you reload it (`:e`),
+or [live reload](#live-reload) does so for you.
 Diffing a file against itself keeps the left side read-only. The option is off
 by default and does not change Git diff sessions.
 

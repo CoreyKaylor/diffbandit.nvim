@@ -555,10 +555,73 @@ local function resolve_range(root, opts)
   return opts, nil
 end
 
+function M.live_watch_paths(root)
+  -- A secondary workspace's .jj/repo is a file naming the shared repository.
+  local repo = root .. "/.jj/repo"
+  if vim.fn.isdirectory(repo) == 0 then
+    local ok, lines = pcall(vim.fn.readfile, repo)
+    if not ok or not lines[1] then
+      return {}
+    end
+    repo = lines[1]
+    if repo:sub(1, 1) ~= "/" then
+      repo = root .. "/.jj/" .. repo
+    end
+  end
+  -- File events name resolved paths, and this one may contain "..".
+  repo = (vim.uv or vim.loop).fs_realpath(repo) or repo
+  return { { path = repo .. "/op_heads/heads", prefix = ".jj/repo/op_heads/heads/" } }
+end
+
+-- See git's live_event. A colocated repository has a .git too.
+function M.live_event(name)
+  if name:find("^%.jj/") then
+    return name:find("op_heads", 1, true) ~= nil
+  end
+  return git.live_event(name)
+end
+
+-- Asks live reload for hint.unlisted_changed.
+M.LIVE_NEEDS_UNLISTED = true
+
+-- Live reload's background check (see git's scan_async). It snapshots the
+-- working copy only after an event for a file outside the list
+-- (hint.unlisted_changed), because a snapshot that finds something records an
+-- operation. build() runs the usual blocking queue build.
+function M.scan_async(root, opts, hint, callback)
+  if hint.unlisted_changed then
+    process.run_many_async({ jj_cmd(root, { "log", "--no-graph", "-r", "@", "-T", "commit_id" }) }, function(results)
+      if not results[1][1] then
+        callback(nil, results[1][2])
+        return
+      end
+      M.scan_async(root, opts, vim.tbl_extend("force", hint, { unlisted_changed = false }), callback)
+    end, { cwd = root })
+    return
+  end
+  local args = { "op", "log", "--no-graph", "-n", "1", "-T", "id" }
+  local cmd = jj_cmd(root, args, { ignore_working_copy = true })
+  process.run_many_async({ cmd }, function(results)
+    if not results[1][1] then
+      callback(nil, results[1][2])
+      return
+    end
+    shared.finish_scan(root, hint.entries, results[1][1], function()
+      return M.queue(shared.scan_queue_opts(root, opts))
+    end, callback)
+  end)
+end
+
 function M.queue(opts, config)
   local normalized, normalize_err = normalize_opts(opts, config)
   if not normalized then
     return nil, normalize_err
+  end
+  if normalized.jj_working_copy_merge then
+    -- These options come from a queue made while @ was a merge. It may not be
+    -- one anymore.
+    normalized.read_only = normalized.jj_working_copy_merge.read_only
+    normalized.jj_working_copy_merge = nil
   end
   local uv = vim.uv or vim.loop
   local name = vim.api.nvim_buf_get_name(0)
@@ -591,8 +654,8 @@ function M.queue(opts, config)
   if working_copy_merge then
     -- @ is a merge (e.g. `jj new A B`): there is no single parent tree to
     -- diff or stage against, so the review lists only its conflicts.
+    normalized.jj_working_copy_merge = { read_only = normalized.read_only }
     normalized.read_only = true
-    normalized.jj_working_copy_merge = true
     entries = {}
   else
     local _, range_err = resolve_range(root, normalized)

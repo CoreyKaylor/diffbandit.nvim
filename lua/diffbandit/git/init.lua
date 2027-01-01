@@ -481,10 +481,10 @@ local function worktree_set_args()
   return { "diff", "--name-only", "-z", "--no-ext-diff", "--" }
 end
 
--- Lists the queue's entries. Every git call this needs (the diff, untracked
--- and unmerged listings, the unborn-HEAD probe, and the stage snapshot that
--- the panel and stage markers read) runs concurrently.
-local function list_entries(root, opts)
+-- The git calls that list a queue's entries: the diff, untracked and unmerged
+-- listings, the unborn-HEAD probe, and the stage snapshot that the panel and
+-- stage markers read. They are independent and run concurrently.
+local function listing_plan(root, opts)
   local probe_head = opts.mode == "all" and (opts.base == nil or opts.base == "HEAD")
   local args, arg_err = diff_args(opts)
   if not args then
@@ -496,8 +496,7 @@ local function list_entries(root, opts)
   -- The snapshot's untracked set is repository-wide; reuse the listing when
   -- it is too.
   local snapshot_untracked = want_snapshot and not (want_untracked and #pathspecs == 0)
-  local snapshot_generation = generation
-  local results = process.run_many({
+  local cmds = {
     git_cmd(root, args),
     want_untracked and git_cmd(root, untracked_args(pathspecs)) or false,
     git_cmd(root, unmerged_args(pathspecs)),
@@ -505,16 +504,22 @@ local function list_entries(root, opts)
     want_snapshot and git_cmd(root, staged_set_args(stage_base_from_opts(opts))) or false,
     want_snapshot and git_cmd(root, worktree_set_args()) or false,
     snapshot_untracked and git_cmd(root, untracked_args({})) or false,
-  })
+  }
+  return {
+    cmds = cmds,
+    probe_head = probe_head,
+    want_untracked = want_untracked,
+    want_snapshot = want_snapshot,
+    snapshot_untracked = snapshot_untracked,
+  }
+end
 
+-- Entries and stage snapshot from the results of listing_plan's commands.
+local function parse_listing(opts, plan, results, snapshot_generation)
+  local want_untracked = plan.want_untracked
+  local want_snapshot = plan.want_snapshot
+  local snapshot_untracked = plan.snapshot_untracked
   local output, err = results[1][1], results[1][2]
-  if probe_head and results[4][2] then
-    -- Unborn HEAD: compare against the empty tree instead.
-    opts.base = empty_tree
-    opts.unborn_head = true
-    args = diff_args(opts)
-    output, err = git_output(root, args)
-  end
   if not output then
     return nil, err
   end
@@ -596,6 +601,27 @@ local function list_entries(root, opts)
     return (a.path or "") < (b.path or "")
   end)
   return entries, nil, snapshot
+end
+
+local function use_unborn_base(opts)
+  opts.base = empty_tree
+  opts.unborn_head = true
+end
+
+local function list_entries(root, opts)
+  local plan, plan_err = listing_plan(root, opts)
+  if not plan then
+    return nil, plan_err
+  end
+  local snapshot_generation = generation
+  local results = process.run_many(plan.cmds)
+  if plan.probe_head and results[4][2] then
+    -- Unborn HEAD: compare against the empty tree instead.
+    use_unborn_base(opts)
+    local output, err = git_output(root, (diff_args(opts)))
+    results[1] = { output, err }
+  end
+  return parse_listing(opts, plan, results, snapshot_generation)
 end
 
 local function abs_path(root, path)
@@ -1144,43 +1170,7 @@ local function normalize_opts(opts, config)
   return opts, nil
 end
 
-function M.queue(opts, config)
-  local normalized, normalize_err = normalize_opts(opts, config)
-  if not normalized then
-    return nil, normalize_err
-  end
-
-  local uv = vim.uv or vim.loop
-  local start = normalized.root
-    or normalized.path
-    or (normalized.scope == "current" and normalized.pathspecs and normalized.pathspecs[1])
-    or current_buffer_start()
-    or uv.cwd()
-  local root, root_err = M.find_root(start)
-  if not root then
-    return nil, root_err
-  end
-  normalized.root = root
-
-  if normalized.scope == "current" then
-    local target = normalized.path or (normalized.pathspecs and normalized.pathspecs[1]) or current_buffer_path()
-    if not target then
-      return nil, "no current file for git diff"
-    end
-    normalized.pathspecs = { relpath(root, target) }
-  end
-  if normalized.mode == "rev" and normalized.merge_base then
-    local merge_base, merge_base_err = M.merge_base(root, normalized.base, normalized.target)
-    if not merge_base then
-      return nil, merge_base_err or "no merge base"
-    end
-    normalized.base = merge_base
-    normalized.merge_base = nil
-  end
-  local entries, entries_err, snapshot = list_entries(root, normalized)
-  if not entries then
-    return nil, entries_err
-  end
+local function new_queue(root, normalized, entries, snapshot)
   if #entries == 0 and normalized.scope == "current" and normalized.use_buffer ~= false then
     local current_path = normalized.pathspecs and normalized.pathspecs[1]
     if current_path and has_modified_loaded_buffer(root, current_path) then
@@ -1231,6 +1221,249 @@ function M.queue(opts, config)
   end
 
   return queue, nil
+end
+
+function M.queue(opts, config)
+  local normalized, normalize_err = normalize_opts(opts, config)
+  if not normalized then
+    return nil, normalize_err
+  end
+
+  local uv = vim.uv or vim.loop
+  local start = normalized.root
+    or normalized.path
+    or (normalized.scope == "current" and normalized.pathspecs and normalized.pathspecs[1])
+    or current_buffer_start()
+    or uv.cwd()
+  local root, root_err = M.find_root(start)
+  if not root then
+    return nil, root_err
+  end
+  normalized.root = root
+
+  if normalized.scope == "current" then
+    local target = normalized.path or (normalized.pathspecs and normalized.pathspecs[1]) or current_buffer_path()
+    if not target then
+      return nil, "no current file for git diff"
+    end
+    normalized.pathspecs = { relpath(root, target) }
+  end
+  if normalized.mode == "rev" and normalized.merge_base then
+    local merge_base, merge_base_err = M.merge_base(root, normalized.base, normalized.target)
+    if not merge_base then
+      return nil, merge_base_err or "no merge base"
+    end
+    normalized.base = merge_base
+    normalized.merge_base = nil
+  end
+  local entries, entries_err, snapshot = list_entries(root, normalized)
+  if not entries then
+    return nil, entries_err
+  end
+  return new_queue(root, normalized, entries, snapshot)
+end
+
+-- Git directories whose files change on a stage, commit, or checkout.
+-- Linked worktrees keep HEAD and index apart from the shared refs.
+local function live_dirs(root)
+  local out = git_output(root, { "rev-parse", "--absolute-git-dir", "--git-common-dir" })
+  local lines = text.split_lines(out or "")
+  local git_dir, common = lines[1], lines[2]
+  if not git_dir or git_dir == "" then
+    return nil
+  end
+  common = common and realpath(abs_path(root, common)) or git_dir
+  return git_dir, common
+end
+
+-- What live reload watches besides the worktree: { path, prefix, recursive }
+-- each. `prefix` puts the names of events in the layout of a repository root.
+function M.live_watch_paths(root)
+  local git_dir, common = live_dirs(root)
+  if not git_dir then
+    return {}
+  end
+  local paths = {
+    { path = git_dir, prefix = ".git/" },
+    { path = common .. "/refs/heads", prefix = ".git/refs/heads/", recursive = true },
+  }
+  if common ~= git_dir then
+    paths[#paths + 1] = { path = common, prefix = ".git/" }
+  end
+  return paths
+end
+
+-- Files in a Git directory that say what is staged, checked out, or in
+-- progress. Everything else there is noise, and some of it is written by our
+-- own scans (fsmonitor cookies).
+local GIT_FILES = {
+  index = true,
+  HEAD = true,
+  ["packed-refs"] = true,
+  ["info/exclude"] = true,
+  MERGE_HEAD = true,
+  CHERRY_PICK_HEAD = true,
+  REVERT_HEAD = true,
+  REBASE_HEAD = true,
+}
+
+local function git_dir_event(name)
+  if name:sub(-5) == ".lock" then
+    return false
+  end
+  return GIT_FILES[name] == true
+    or name:find("^refs/") ~= nil
+    or name:find("^reftable/") ~= nil
+    or name:find("^rebase%-merge") ~= nil
+    or name:find("^rebase%-apply") ~= nil
+    or name:find("^modules/.+/HEAD$") ~= nil
+end
+
+-- Whether a file event for `name`, relative to the repository root, may have
+-- changed the review. Runs in libuv's callback context: string checks only.
+function M.live_event(name)
+  local git_name = name:match("^%.git/(.*)")
+  if git_name then
+    return git_dir_event(git_name)
+  end
+  -- The directories themselves are reported along with what is in them.
+  local top = name:match("^[^/]*")
+  return top ~= ".git" and top ~= ".jj" and top ~= ".hg"
+end
+
+-- Files that exist while a merge, rebase, cherry-pick or revert is under way.
+local OPERATION_FILES = {
+  "MERGE_HEAD",
+  "CHERRY_PICK_HEAD",
+  "REVERT_HEAD",
+  "REBASE_HEAD",
+  "rebase-merge/head-name",
+  "rebase-apply/head-name",
+}
+-- The step a rebase is at.
+local REBASE_STEP_FILES = { "rebase-merge/msgnum", "rebase-apply/next" }
+
+-- List the queue's entries in the background, without taking index.lock.
+-- callback(scan, err): scan.fingerprint changes when the listing, HEAD, the
+-- index, an operation in progress, or a listed file does. scan.operation is ""
+-- when no merge, rebase or the like is under way. scan.build() makes the queue
+-- from the same output without running git again, and is called at most once.
+-- hint: previous          the last scan; its paths are reused when the output
+--                         is the same, which skips parsing
+--       watch_paths       what live_watch_paths() returned
+--       entries           the entries on screen (used by jj and hg)
+--       unlisted_changed  a file outside them changed (used by jj)
+function M.scan_async(root, opts, hint, callback)
+  opts = vim.tbl_extend("force", {}, opts or {})
+  if opts.unborn_head then
+    -- The first commit may have been made since.
+    opts.base = "HEAD"
+    opts.unborn_head = nil
+  end
+  local previous = hint.previous
+  local git_dir = hint.watch_paths[1] and hint.watch_paths[1].path or live_dirs(root)
+  if not git_dir then
+    callback(nil, "not a git repository")
+    return
+  end
+  local operation_paths = {}
+  for _, names in ipairs({ OPERATION_FILES, REBASE_STEP_FILES }) do
+    for _, name in ipairs(names) do
+      operation_paths[#operation_paths + 1] = git_dir .. "/" .. name
+    end
+  end
+  local start_generation = generation
+
+  local function run()
+    local plan, plan_err = listing_plan(root, opts)
+    if not plan then
+      callback(nil, plan_err)
+      return
+    end
+    local cmds = plan.cmds
+    cmds[8] = git_cmd(root, { "rev-parse", "--verify", "HEAD" })
+    for index = 1, 8 do
+      if cmds[index] then
+        table.insert(cmds[index], 2, "--no-optional-locks")
+      end
+    end
+    process.run_many_async(cmds, function(results)
+      if plan.probe_head and results[4][2] then
+        use_unborn_base(opts)
+        run()
+        return
+      end
+      for index = 1, 7 do
+        if cmds[index] and not results[index][1] then
+          callback(nil, results[index][2])
+          return
+        end
+      end
+      local raw = {}
+      for index = 1, 8 do
+        raw[index] = results[index][1] or ""
+      end
+      raw = table.concat(raw, "\1")
+      local paths, parsed
+      if previous and previous.raw == raw then
+        paths = previous.paths
+      else
+        paths = { git_dir .. "/index" }
+        parsed = vim.F.pack_len(parse_listing(opts, plan, results, start_generation))
+        for _, entry in ipairs(parsed[1] or {}) do
+          paths[#paths + 1] = root .. "/" .. entry.path
+        end
+      end
+      local all_paths = vim.list_extend(vim.list_slice(operation_paths), paths)
+      process.stat_many_async(all_paths, function(stats, keys)
+        local operation = table.concat(keys, " ", 1, #operation_paths)
+        callback({
+          raw = raw,
+          operation = operation:find("[^- ]") and operation or "",
+          paths = paths,
+          fingerprint = { raw, stats },
+          build = function()
+            local entries, err, snapshot
+            if parsed then
+              entries, err, snapshot = vim.F.unpack_len(parsed)
+            else
+              entries, err, snapshot = parse_listing(opts, plan, results, start_generation)
+            end
+            if not entries then
+              return nil, err
+            end
+            return new_queue(root, opts, entries, snapshot)
+          end,
+        })
+      end)
+    end)
+  end
+  run()
+end
+
+-- The end of a scan whose output alone does not show edits to listed files:
+-- adds their stats to the fingerprint (jj, hg).
+local function finish_scan(root, entries, output, build, callback)
+  local paths = {}
+  for index, entry in ipairs(entries or {}) do
+    paths[index] = root .. "/" .. entry.path
+  end
+  process.stat_many_async(paths, function(stats)
+    callback({
+      fingerprint = { output, table.concat(paths, "\n"), stats },
+      build = build,
+    })
+  end)
+end
+
+-- The options a scan's build() lists with. A view of one file has to name it,
+-- because the current buffer may be another one by then (jj, hg).
+local function scan_queue_opts(root, opts)
+  local path = opts.scope == "current" and (opts.pathspecs or {})[1]
+  if not path then
+    return opts
+  end
+  return vim.tbl_extend("force", opts, { path = abs_path(root, path) })
 end
 
 function M.root(opts)
@@ -2379,12 +2612,12 @@ local function read_git_path(root, name)
 end
 
 function has_in_progress_operation(root)
-  return read_git_path(root, "MERGE_HEAD") ~= nil
-    or read_git_path(root, "CHERRY_PICK_HEAD") ~= nil
-    or read_git_path(root, "REVERT_HEAD") ~= nil
-    or read_git_path(root, "REBASE_HEAD") ~= nil
-    or read_git_path(root, "rebase-merge/head-name") ~= nil
-    or read_git_path(root, "rebase-apply/head-name") ~= nil
+  for _, name in ipairs(OPERATION_FILES) do
+    if read_git_path(root, name) ~= nil then
+      return true
+    end
+  end
+  return false
 end
 
 local function short_commit(root, rev)
@@ -3674,6 +3907,8 @@ M._private = {
 -- Worktree/buffer readers the jj backend reuses (the working copy is plain
 -- files in both systems).
 M._shared = {
+  finish_scan = finish_scan,
+  scan_queue_opts = scan_queue_opts,
   abs_path = abs_path,
   normalize_path = normalize_path,
   read_worktree = read_worktree,

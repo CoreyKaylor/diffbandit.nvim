@@ -284,6 +284,19 @@ local function load_queue_entry(queue, start_index, step)
   return sources, nil
 end
 
+-- A side that shows a file on disk, with what live reload needs to read it again.
+local function disk_side(path, read)
+  local function load()
+    local source, err = read()
+    if source then
+      source.disk_path = document.normalize_path(path) or path
+      source.reload = load
+    end
+    return source, err
+  end
+  return load()
+end
+
 function M.files(left_path, right_path, opts)
   opts = opts or {}
   local config = state.get_config()
@@ -293,23 +306,29 @@ function M.files(left_path, right_path, opts)
   -- keep the left a read-only snapshot then.
   local same_file = document.normalize_path(left_path) == document.normalize_path(right_path)
   if opts.editable_left and not same_file then
-    left_source, left_err = document.source_from_file_or_buffer(left_path, opts.left_label, {
-      editable = { target = "file" },
-    }, function()
-      return source_mod.from_file(left_path, opts.left_label, config)
+    left_source, left_err = disk_side(left_path, function()
+      return document.source_from_file_or_buffer(left_path, opts.left_label, {
+        editable = { target = "file" },
+      }, function()
+        return source_mod.from_file(left_path, opts.left_label, config)
+      end)
     end)
   else
-    left_source, left_err = source_mod.from_file(left_path, opts.left_label, config)
+    left_source, left_err = disk_side(left_path, function()
+      return source_mod.from_file(left_path, opts.left_label, config)
+    end)
   end
 
   if not left_source then
     return nil, left_err
   end
 
-  local right_source, right_err = document.source_from_file_or_buffer(right_path, opts.right_label, {
-    editable = { target = "file" },
-  }, function()
-    return source_mod.from_file(right_path, opts.right_label, config)
+  local right_source, right_err = disk_side(right_path, function()
+    return document.source_from_file_or_buffer(right_path, opts.right_label, {
+      editable = { target = "file" },
+    }, function()
+      return source_mod.from_file(right_path, opts.right_label, config)
+    end)
   end)
   if not right_source then
     return nil, right_err
@@ -386,6 +405,8 @@ function M.orig(bufnr, opts)
       left.filetype = right.filetype
     end
     left.reload = read_disk
+    left.reload_on_save = true
+    left.disk_path = path
     return left
   end
 
@@ -1692,7 +1713,9 @@ local function resolve_custom_side(side, entry, side_name, spec, config)
   if type(side) == "string" then
     if side == "disk" then
       local abs = join_root(spec.root, entry.path)
-      return build_disk_source(abs, default_label, default_editable, nil, config)
+      return disk_side(abs, function()
+        return build_disk_source(abs, default_label, default_editable, nil, config)
+      end)
     end
     return source_mod.from_text(side, entry.path, default_label), nil
   end
@@ -1734,8 +1757,10 @@ local function resolve_custom_side(side, entry, side_name, spec, config)
   if side.disk == true or (side.text == nil and side.lines == nil and type(side.path) == "string") then
     local raw_path = side.path or entry.path
     local abs = join_root(spec.root, raw_path)
-    local source, err = build_disk_source(abs, label, want_editable, side.encoding, config)
-    return apply_side_overrides(source, side), err
+    return disk_side(abs, function()
+      local source, err = build_disk_source(abs, label, want_editable, side.encoding, config)
+      return apply_side_overrides(source, side), err
+    end)
   end
 
   if side.text ~= nil then
@@ -1848,6 +1873,7 @@ function M.open_queue(spec)
       local same_path = left_path and right_path and left_path == right_path
       if same_buf or same_path then
         left_source.editable = nil
+        left_source.read_only = true
       end
     end
     local pair = { left = left_source, right = right_source }

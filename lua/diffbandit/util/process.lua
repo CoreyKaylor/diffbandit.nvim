@@ -90,6 +90,81 @@ function M.run_async(cmd, callback)
   return false
 end
 
+-- run_many() without waiting: callback(results) runs on the main loop once
+-- every command has finished. opts: { cwd, env } for all of them.
+function M.run_many_async(cmds, callback, opts)
+  local system_opts = vim.tbl_extend("force", { text = false }, opts or {})
+  local results, remaining = {}, 1
+  local token = pending.begin("process")
+  local function finish()
+    remaining = remaining - 1
+    if remaining == 0 then
+      vim.schedule(function()
+        pending.done(token)
+        callback(results)
+      end)
+    end
+  end
+  for index = 1, table.maxn(cmds) do
+    results[index] = {}
+    if cmds[index] then
+      remaining = remaining + 1
+      local ok, spawn_err = pcall(vim.system, cmds[index], system_opts, function(result)
+        if result.code == 0 then
+          results[index] = { result.stdout or "", nil }
+        else
+          local message = vim.trim(result.stderr or "")
+          results[index] = { nil, message ~= "" and message or "command failed" }
+        end
+        finish()
+      end)
+      if not ok then
+        results[index] = { nil, tostring(spawn_err) }
+        finish()
+      end
+    end
+  end
+  finish()
+end
+
+-- Short text that changes when the file is written, replaced, or removed.
+function M.stat_key(stat)
+  if not stat then
+    return "-"
+  end
+  return string.format("%d.%d:%d:%s", stat.mtime.sec, stat.mtime.nsec, stat.size, tostring(stat.ino))
+end
+
+-- Stat many paths with a few requests in flight at a time, off the main loop.
+-- callback(text, keys) gets one stat_key() per path, in order, also joined
+-- into lines.
+function M.stat_many_async(paths, callback)
+  local uv = vim.uv or vim.loop
+  local keys, next_index, active = {}, 1, 0
+  local token = pending.begin("stat")
+  local function pump()
+    while active < 16 and next_index <= #paths do
+      local index = next_index
+      next_index = next_index + 1
+      active = active + 1
+      uv.fs_lstat(paths[index], function(_, stat)
+        keys[index] = M.stat_key(stat)
+        active = active - 1
+        pump()
+      end)
+    end
+    if active == 0 and token then
+      local done = token
+      token = nil
+      vim.schedule(function()
+        pending.done(done)
+        callback(table.concat(keys, "\n"), keys)
+      end)
+    end
+  end
+  pump()
+end
+
 function M.run_exit_code(cmd, opts)
   if vim.system then
     local result = vim.system(cmd, { text = true, cwd = opts and opts.cwd or nil }):wait()

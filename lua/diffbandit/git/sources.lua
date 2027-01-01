@@ -406,12 +406,17 @@ function M.new(readers)
 
     local worktree_path = abs_path(root, path)
     local worktree_bufnr = opts.use_buffer ~= false and find_loaded_buffer(worktree_path) or nil
-    return git_source(queue, path, string.format("%s (%s)", label_path, ref_label(opts, "worktree", "working tree")), function()
+    local disk_text
+    local source, source_err = git_source(queue, path, string.format("%s (%s)", label_path, ref_label(opts, "worktree", "working tree")), function()
       if opts.use_buffer ~= false and has_modified_loaded_buffer(root, path) then
+        if (state.get_config().live_reload or {}).enabled then
+          disk_text = document.disk_text(worktree_path)
+        end
         return read_worktree(root, path, opts.use_buffer)
       end
       local raw, raw_err, total_bytes = read_worktree_raw(root, path, read_opts)
       if raw then
+        disk_text = raw
         return raw, nil, ref_label(opts, "worktree", "working tree"), total_bytes
       end
       return nil, raw_err
@@ -429,6 +434,12 @@ function M.new(readers)
         git_relpath = path,
       },
     })
+    if source and source.editable then
+      -- For live reload, to tell whether the file changed since. Hunk actions
+      -- go by disk_snapshot, which is set once the buffer is read or written.
+      source.editable.loaded_text = disk_text
+    end
+    return source, source_err
   end
 
   return {

@@ -100,6 +100,15 @@ function CommitPanel:refresh_git_queue(preferred_path, refresh_opts)
   })
 end
 
+-- Live reload (see host/live.lua). The panel shows no file of its own.
+function CommitPanel:live_files()
+  return {}
+end
+
+function CommitPanel:live_apply_queue(queue)
+  panel_mod.adopt_live_queue(self, queue, 0)
+end
+
 function CommitPanel:set_amend_mode(enabled)
   return amend_mode.set_amend_mode(self, enabled)
 end
