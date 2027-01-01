@@ -56,6 +56,7 @@ function M.set_amend_mode(host, enabled)
     end
     host.panel.pre_amend_message_lines = nil
     host.panel.amend_loaded_message_lines = nil
+    host.panel.amend_loaded = false
     host.file_queue.opts = panel_mod.clear_amend_opts(host.normal_queue_opts or (host.file_queue or {}).opts or {})
     host.file_queue.normal_opts = nil
     host.normal_queue_opts = nil
