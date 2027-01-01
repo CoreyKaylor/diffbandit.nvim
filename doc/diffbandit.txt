@@ -1027,6 +1027,35 @@ Theme colors are derived from the active colorscheme's DiffAdd, DiffDelete,
 and DiffChange highlight groups. Use ui.theme.colors for semantic color
 overrides, or ui.theme.highlights to override specific DiffBandit* groups.
 
+                                                     *diffbandit-live-reload*
+Live reload ~
+
+With `live_reload.enabled = true`, diffs and the commit panel follow changes
+made outside Neovim. It is off by default: >lua
+
+  require("diffbandit").setup({
+    live_reload = {
+      enabled = true,
+      debounce_ms = 100,
+      fallback_interval_ms = 5000,
+    },
+  })
+<
+It covers two-file diffs, `:DiffBandit orig`, working-tree diffs in Git, jj and
+hg, and the commit panel. Other views are refreshed by hand.
+
+A buffer without unsaved edits is re-read, whatever 'autoread' says, and |u|
+undoes the re-read. A buffer with unsaved edits is never touched; you get a
+message instead. Reloads wait for a pause in typing and scrolling, and only
+the current tab is watched.
+
+`debounce_ms` is the quiet time after a file event before checking what
+changed. `fallback_interval_ms` is an extra check used where file events cannot
+cover the repository (Linux) or are unavailable; 0 disables it.
+
+In a jj repository a brand-new file appears after the next jj command or `R`.
+In very large jj and hg repositories a reload can pause Neovim, like `R` does.
+
 ==============================================================================
 LUA API                                              *diffbandit-lua-api*
 
@@ -1088,7 +1117,7 @@ pane the real file buffer too, so `<<` copies the current right hunk into it:
 <
 Each action changes only its target buffer; unsaved buffers survive closing
 the view. If a file changes on disk after it was read, hunk actions into it
-stop until you reload it (|:edit|). Diffing a file against itself keeps the
+stop until you reload it (|:edit|) or |diffbandit-live-reload| does. Diffing a file against itself keeps the
 left side read-only. Git diff sessions are not affected.
 
 The same `editable_left` option applies to `buffers()`. Its right pane

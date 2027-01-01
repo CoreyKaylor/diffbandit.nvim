@@ -21,6 +21,7 @@ local config_mod = require("diffbandit.config")
 local keyhelp = require("diffbandit.util.keyhelp")
 local view_builder = require("diffbandit.diff.view")
 local keep_view = require("diffbandit.session.keep_view")
+local live_sources = require("diffbandit.session.live")
 local diff_document = require("diffbandit.diff.document")
 local structured = require("diffbandit.structured")
 local kitty = require("diffbandit.kitty")
@@ -1378,9 +1379,14 @@ end
 
 -- Immediate re-diff after an editable side's text changed (also used after
 -- undo). request_editable_side_refresh() is the debounced form for typing.
-function Session:refresh_editable_side(side)
+-- view_before: a keep_view snapshot, to follow the lines that were on screen.
+function Session:refresh_editable_side(side, view_before)
   local source = self[side]
   if self.disposed or not (source and source.editable) then
+    return
+  end
+  if self.live_rereading then
+    self.live_rereading.side = side
     return
   end
 
@@ -1400,6 +1406,7 @@ function Session:refresh_editable_side(side)
   end
   self:replace_sources(sources, {
     preserve_view = true,
+    view_before = view_before,
     chunk_position = "preserve",
     preferred_chunk = self.current_chunk,
     chunk_from_cursor = true,
@@ -2867,6 +2874,15 @@ local function empty_git_source(label)
   }
 end
 
+function Session:show_no_changes()
+  self:replace_sources({
+    left = empty_git_source("No Git changes"),
+    right = empty_git_source("No Git changes"),
+  }, { chunk_position = "top" })
+  -- The active file went away; repeated empty refreshes stay silent.
+  self:sync_emitted_file(nil)
+end
+
 function Session:refresh_git_queue(preferred_path, refresh_opts)
   refresh_opts = refresh_opts or {}
   local ok = panel_mod.refresh_git_queue(self, {
@@ -2875,12 +2891,7 @@ function Session:refresh_git_queue(preferred_path, refresh_opts)
     fallback_index = refresh_opts.fallback_index,
     empty_index = 1,
     on_no_changes = function(session)
-      session:replace_sources({
-        left = empty_git_source("No Git changes"),
-        right = empty_git_source("No Git changes"),
-      }, { chunk_position = "top" })
-      -- The active file went away; repeated empty refreshes stay silent.
-      session:sync_emitted_file(nil)
+      session:show_no_changes()
       if session.panel then
         panel_mod.render(session, nil, { refresh_stage_states = true, no_initial_selection = true })
       end
@@ -2925,6 +2936,8 @@ function Session:refresh_git_queue(preferred_path, refresh_opts)
   end
   return ok
 end
+
+live_sources.install(Session)
 
 function Session:set_amend_mode(enabled)
   return amend_mode.set_amend_mode(self, enabled)

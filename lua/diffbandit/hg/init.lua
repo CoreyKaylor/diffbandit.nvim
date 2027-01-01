@@ -536,6 +536,36 @@ local function normalize_opts(opts, config)
   return opts, nil
 end
 
+function M.live_watch_paths(root)
+  return { { path = root .. "/.hg", vcs = true } }
+end
+
+-- Live reload's background check (see git's scan_async). build() runs the
+-- usual blocking queue build.
+function M.scan_async(root, opts, hint, callback)
+  hg_async(root, { "status", "-mardu" }, function(ok, err, status)
+    if not ok then
+      callback(nil, err)
+      return
+    end
+    hg_async(root, { "log", "-r", ".", "-T", "{node} {branch}" }, function(log_ok, log_err, parent)
+      if not log_ok then
+        callback(nil, log_err)
+        return
+      end
+      local paths = (hint or {}).queue_paths or {}
+      process.stat_many_async(paths, function(stats)
+        callback({
+          fingerprint = table.concat({ status, parent, table.concat(paths, "\n"), stats }, "\2"),
+          build = function()
+            return M.queue(opts)
+          end,
+        })
+      end)
+    end)
+  end)
+end
+
 function M.queue(opts, config)
   local normalized, normalize_err = normalize_opts(opts, config)
   if not normalized then

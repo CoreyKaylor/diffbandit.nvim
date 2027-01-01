@@ -3,6 +3,16 @@ local M = {}
 local defaults = {
   -- Warn once per session when invoking deprecated :DiffBandit* commands.
   deprecation_warnings = true,
+  -- Follow files and the repository as they change outside Neovim, in diffs and
+  -- the commit panel. Buffers with unsaved edits are never re-read.
+  live_reload = {
+    enabled = false,
+    -- Quiet time after a file event before checking what changed.
+    debounce_ms = 100,
+    -- Extra check where file events cannot cover the whole repository (Linux)
+    -- or are unavailable. 0 disables it.
+    fallback_interval_ms = 5000,
+  },
   diff = {
     ignore_whitespace = false,
     -- Within-file moved-block detection (exact, indent-normalized, and

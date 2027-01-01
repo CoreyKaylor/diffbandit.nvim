@@ -555,6 +555,46 @@ local function resolve_range(root, opts)
   return opts, nil
 end
 
+function M.live_watch_paths(root)
+  -- A secondary workspace's .jj/repo is a file naming the shared repository.
+  local repo = root .. "/.jj/repo"
+  if vim.fn.isdirectory(repo) == 0 then
+    local ok, lines = pcall(vim.fn.readfile, repo)
+    if not ok or not lines[1] then
+      return {}
+    end
+    repo = lines[1]
+    if repo:sub(1, 1) ~= "/" then
+      repo = root .. "/.jj/" .. repo
+    end
+  end
+  return { { path = repo .. "/op_heads/heads", vcs = true } }
+end
+
+-- Live reload's background check (see git's scan_async). It must not
+-- snapshot the working copy, which would record an operation each time, so a
+-- file jj does not list yet is found only once another command snapshots it.
+-- build() runs the usual blocking queue build.
+function M.scan_async(root, opts, hint, callback)
+  local args = { "op", "log", "--no-graph", "-n", "1", "-T", "id" }
+  local cmd = jj_cmd(root, args, { ignore_working_copy = true })
+  process.run_many_async({ cmd }, function(results)
+    if not results[1][1] then
+      callback(nil, results[1][2])
+      return
+    end
+    local paths = (hint or {}).queue_paths or {}
+    process.stat_many_async(paths, function(stats)
+      callback({
+        fingerprint = results[1][1] .. "\2" .. table.concat(paths, "\n") .. "\2" .. stats,
+        build = function()
+          return M.queue(opts)
+        end,
+      })
+    end)
+  end)
+end
+
 function M.queue(opts, config)
   local normalized, normalize_err = normalize_opts(opts, config)
   if not normalized then

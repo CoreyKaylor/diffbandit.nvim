@@ -39,20 +39,32 @@ function State.next_session_id()
   return State._session_seq
 end
 
+local function sync_live_reload(opened)
+  if opened and (State._config.live_reload or {}).enabled == true then
+    require("diffbandit.host.live").attach()
+  elseif not opened and package.loaded["diffbandit.host.live"] then
+    require("diffbandit.host.live").sync()
+  end
+end
+
 function State.register(session)
   State.sessions[session.tabpage] = session
+  sync_live_reload(true)
 end
 
 function State.unregister(tabpage)
   State.sessions[tabpage] = nil
+  sync_live_reload(false)
 end
 
 function State.register_panel(panel)
   State.panels[panel.tabpage] = panel
+  sync_live_reload(true)
 end
 
 function State.unregister_panel(tabpage)
   State.panels[tabpage] = nil
+  sync_live_reload(false)
 end
 
 function State.register_view(view)

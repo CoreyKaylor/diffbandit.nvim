@@ -481,10 +481,10 @@ local function worktree_set_args()
   return { "diff", "--name-only", "-z", "--no-ext-diff", "--" }
 end
 
--- Lists the queue's entries. Every git call this needs (the diff, untracked
--- and unmerged listings, the unborn-HEAD probe, and the stage snapshot that
--- the panel and stage markers read) runs concurrently.
-local function list_entries(root, opts)
+-- The git calls that list a queue's entries: the diff, untracked and unmerged
+-- listings, the unborn-HEAD probe, and the stage snapshot that the panel and
+-- stage markers read. They are independent and run concurrently.
+local function listing_plan(root, opts)
   local probe_head = opts.mode == "all" and (opts.base == nil or opts.base == "HEAD")
   local args, arg_err = diff_args(opts)
   if not args then
@@ -496,8 +496,7 @@ local function list_entries(root, opts)
   -- The snapshot's untracked set is repository-wide; reuse the listing when
   -- it is too.
   local snapshot_untracked = want_snapshot and not (want_untracked and #pathspecs == 0)
-  local snapshot_generation = generation
-  local results = process.run_many({
+  local cmds = {
     git_cmd(root, args),
     want_untracked and git_cmd(root, untracked_args(pathspecs)) or false,
     git_cmd(root, unmerged_args(pathspecs)),
@@ -505,16 +504,22 @@ local function list_entries(root, opts)
     want_snapshot and git_cmd(root, staged_set_args(stage_base_from_opts(opts))) or false,
     want_snapshot and git_cmd(root, worktree_set_args()) or false,
     snapshot_untracked and git_cmd(root, untracked_args({})) or false,
-  })
+  }
+  return {
+    cmds = cmds,
+    probe_head = probe_head,
+    want_untracked = want_untracked,
+    want_snapshot = want_snapshot,
+    snapshot_untracked = snapshot_untracked,
+  }
+end
 
+-- Entries and stage snapshot from the results of listing_plan's commands.
+local function parse_listing(opts, plan, results, snapshot_generation)
+  local want_untracked = plan.want_untracked
+  local want_snapshot = plan.want_snapshot
+  local snapshot_untracked = plan.snapshot_untracked
   local output, err = results[1][1], results[1][2]
-  if probe_head and results[4][2] then
-    -- Unborn HEAD: compare against the empty tree instead.
-    opts.base = empty_tree
-    opts.unborn_head = true
-    args = diff_args(opts)
-    output, err = git_output(root, args)
-  end
   if not output then
     return nil, err
   end
@@ -596,6 +601,27 @@ local function list_entries(root, opts)
     return (a.path or "") < (b.path or "")
   end)
   return entries, nil, snapshot
+end
+
+local function use_unborn_base(opts)
+  opts.base = empty_tree
+  opts.unborn_head = true
+end
+
+local function list_entries(root, opts)
+  local plan, plan_err = listing_plan(root, opts)
+  if not plan then
+    return nil, plan_err
+  end
+  local snapshot_generation = generation
+  local results = process.run_many(plan.cmds)
+  if plan.probe_head and results[4][2] then
+    -- Unborn HEAD: compare against the empty tree instead.
+    use_unborn_base(opts)
+    local output, err = git_output(root, (diff_args(opts)))
+    results[1] = { output, err }
+  end
+  return parse_listing(opts, plan, results, snapshot_generation)
 end
 
 local function abs_path(root, path)
@@ -1144,43 +1170,7 @@ local function normalize_opts(opts, config)
   return opts, nil
 end
 
-function M.queue(opts, config)
-  local normalized, normalize_err = normalize_opts(opts, config)
-  if not normalized then
-    return nil, normalize_err
-  end
-
-  local uv = vim.uv or vim.loop
-  local start = normalized.root
-    or normalized.path
-    or (normalized.scope == "current" and normalized.pathspecs and normalized.pathspecs[1])
-    or current_buffer_start()
-    or uv.cwd()
-  local root, root_err = M.find_root(start)
-  if not root then
-    return nil, root_err
-  end
-  normalized.root = root
-
-  if normalized.scope == "current" then
-    local target = normalized.path or (normalized.pathspecs and normalized.pathspecs[1]) or current_buffer_path()
-    if not target then
-      return nil, "no current file for git diff"
-    end
-    normalized.pathspecs = { relpath(root, target) }
-  end
-  if normalized.mode == "rev" and normalized.merge_base then
-    local merge_base, merge_base_err = M.merge_base(root, normalized.base, normalized.target)
-    if not merge_base then
-      return nil, merge_base_err or "no merge base"
-    end
-    normalized.base = merge_base
-    normalized.merge_base = nil
-  end
-  local entries, entries_err, snapshot = list_entries(root, normalized)
-  if not entries then
-    return nil, entries_err
-  end
+local function new_queue(root, normalized, entries, snapshot)
   if #entries == 0 and normalized.scope == "current" and normalized.use_buffer ~= false then
     local current_path = normalized.pathspecs and normalized.pathspecs[1]
     if current_path and has_modified_loaded_buffer(root, current_path) then
@@ -1231,6 +1221,154 @@ function M.queue(opts, config)
   end
 
   return queue, nil
+end
+
+function M.queue(opts, config)
+  local normalized, normalize_err = normalize_opts(opts, config)
+  if not normalized then
+    return nil, normalize_err
+  end
+
+  local uv = vim.uv or vim.loop
+  local start = normalized.root
+    or normalized.path
+    or (normalized.scope == "current" and normalized.pathspecs and normalized.pathspecs[1])
+    or current_buffer_start()
+    or uv.cwd()
+  local root, root_err = M.find_root(start)
+  if not root then
+    return nil, root_err
+  end
+  normalized.root = root
+
+  if normalized.scope == "current" then
+    local target = normalized.path or (normalized.pathspecs and normalized.pathspecs[1]) or current_buffer_path()
+    if not target then
+      return nil, "no current file for git diff"
+    end
+    normalized.pathspecs = { relpath(root, target) }
+  end
+  if normalized.mode == "rev" and normalized.merge_base then
+    local merge_base, merge_base_err = M.merge_base(root, normalized.base, normalized.target)
+    if not merge_base then
+      return nil, merge_base_err or "no merge base"
+    end
+    normalized.base = merge_base
+    normalized.merge_base = nil
+  end
+  local entries, entries_err, snapshot = list_entries(root, normalized)
+  if not entries then
+    return nil, entries_err
+  end
+  return new_queue(root, normalized, entries, snapshot)
+end
+
+-- Git directories whose files change on a stage, commit, or checkout.
+-- Linked worktrees keep HEAD and index apart from the shared refs.
+local function live_dirs(root)
+  local out = git_output(root, { "rev-parse", "--absolute-git-dir", "--git-common-dir" })
+  local lines = text.split_lines(out or "")
+  local git_dir, common = lines[1], lines[2]
+  if not git_dir or git_dir == "" then
+    return nil
+  end
+  if common and not document.is_absolute_path(common) then
+    common = root .. "/" .. common
+  end
+  common = common and realpath(common) or git_dir
+  return git_dir, common
+end
+
+-- What live reload watches besides the worktree: { path, recursive } each.
+function M.live_watch_paths(root)
+  local git_dir, common = live_dirs(root)
+  if not git_dir then
+    return {}
+  end
+  local paths = { { path = git_dir, vcs = true }, { path = common .. "/refs/heads", vcs = true, recursive = true } }
+  if common ~= git_dir then
+    paths[#paths + 1] = { path = common, vcs = true }
+  end
+  return paths
+end
+
+-- List the queue's entries in the background, without taking index.lock.
+-- callback(scan, err): scan.fingerprint changes when the listing, HEAD, the
+-- index, or a listed file does; scan.build() makes the queue from the same
+-- output without running git again. `previous` is the last scan: its paths
+-- are reused when the output is the same, which skips parsing.
+function M.scan_async(root, opts, previous, callback)
+  opts = vim.tbl_extend("force", {}, opts or {})
+  if opts.unborn_head then
+    -- The first commit may have been made since.
+    opts.base = "HEAD"
+    opts.unborn_head = nil
+  end
+  local index_path = previous and previous.index_path
+  if not index_path then
+    local git_dir = live_dirs(root)
+    index_path = git_dir and (git_dir .. "/index") or nil
+  end
+  local start_generation = generation
+
+  local function run()
+    local plan, plan_err = listing_plan(root, opts)
+    if not plan then
+      callback(nil, plan_err)
+      return
+    end
+    local cmds = plan.cmds
+    cmds[8] = git_cmd(root, { "rev-parse", "--verify", "HEAD" })
+    for index = 1, 8 do
+      if cmds[index] then
+        table.insert(cmds[index], 2, "--no-optional-locks")
+      end
+    end
+    process.run_many_async(cmds, function(results)
+      if plan.probe_head and results[4][2] then
+        use_unborn_base(opts)
+        run()
+        return
+      end
+      for index = 1, 7 do
+        if cmds[index] and not results[index][1] then
+          callback(nil, results[index][2])
+          return
+        end
+      end
+      local raw = {}
+      for index = 1, 8 do
+        raw[index] = results[index][1] or ""
+      end
+      raw = table.concat(raw, "\1")
+      local paths
+      if previous and previous.raw == raw then
+        paths = previous.paths
+      else
+        paths = { index_path }
+        for _, entry in ipairs((parse_listing(opts, plan, results, generation)) or {}) do
+          paths[#paths + 1] = root .. "/" .. entry.path
+        end
+      end
+      process.stat_many_async(paths, function(stats)
+        callback({
+          raw = raw,
+          paths = paths,
+          index_path = index_path,
+          fingerprint = raw .. "\2" .. stats,
+          stale = generation ~= start_generation,
+          build = function()
+            local entries, err, snapshot = parse_listing(opts, plan, results, generation)
+            if not entries then
+              return nil, err
+            end
+            return new_queue(root, opts, entries, snapshot)
+          end,
+        })
+      end)
+    end)
+  end
+  run()
 end
 
 function M.root(opts)

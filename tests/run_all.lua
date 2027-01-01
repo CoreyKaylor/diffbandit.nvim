@@ -26,8 +26,10 @@ if vim.fn.isdirectory(root .. "/deps/mini.test") ~= 1 or vim.fn.isdirectory(root
   end
 end
 
--- The unit specs run as two shards: the git-heavy specs and everything else.
+-- The unit specs run as three shards: the git-heavy specs, live reload (which
+-- waits on real file events), and everything else.
 local UNIT_GIT_SPECS = "20,25,65,70"
+local UNIT_LIVE_SPECS = "42"
 local unit_cmd = { nvim, "--headless", "-u", root .. "/tests/run.lua" }
 local jobs
 if vim.env.DIFFBANDIT_SPECS and vim.env.DIFFBANDIT_SPECS ~= "" then
@@ -35,7 +37,9 @@ if vim.env.DIFFBANDIT_SPECS and vim.env.DIFFBANDIT_SPECS ~= "" then
 else
   jobs = {
     { name = "unit_git", cmd = unit_cmd, ok_marker = "OK", env = { DIFFBANDIT_SPECS = UNIT_GIT_SPECS } },
-    { name = "unit_core", cmd = unit_cmd, ok_marker = "OK", env = { DIFFBANDIT_SPECS_SKIP = UNIT_GIT_SPECS } },
+    { name = "unit_live", cmd = unit_cmd, ok_marker = "OK", env = { DIFFBANDIT_SPECS = UNIT_LIVE_SPECS } },
+    { name = "unit_core", cmd = unit_cmd, ok_marker = "OK",
+      env = { DIFFBANDIT_SPECS_SKIP = UNIT_GIT_SPECS .. "," .. UNIT_LIVE_SPECS } },
   }
 end
 for _, file in ipairs(vim.fn.globpath(root .. "/tests/integration", "test_*.lua", true, true)) do

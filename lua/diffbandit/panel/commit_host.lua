@@ -2,6 +2,7 @@ local nvim = require("diffbandit.util.nvim")
 local config_mod = require("diffbandit.config")
 local amend_mode = require("diffbandit.util.amend_mode")
 local panel_mod = require("diffbandit.panel")
+local git = require("diffbandit.vcs")
 local queue_host = require("diffbandit.host.queue")
 local state = require("diffbandit.state")
 
@@ -98,6 +99,28 @@ function CommitPanel:refresh_git_queue(preferred_path, refresh_opts)
     fallback_index = refresh_opts.fallback_index,
     empty_index = 0,
   })
+end
+
+-- Live reload (see host/live.lua). The panel shows no file of its own.
+function CommitPanel:live_files()
+  return {}
+end
+
+function CommitPanel:live_files_changed()
+  return false
+end
+
+function CommitPanel:live_reload_files() end
+
+function CommitPanel:live_apply_queue(scan)
+  local queue, err = scan.build()
+  if not queue then
+    if not git.is_no_changes(err) then
+      return "retry"
+    end
+    queue = vim.tbl_extend("force", {}, self.file_queue, { entries = {}, source_cache = {} })
+  end
+  panel_mod.adopt_live_queue(self, queue, 0)
 end
 
 function CommitPanel:set_amend_mode(enabled)
