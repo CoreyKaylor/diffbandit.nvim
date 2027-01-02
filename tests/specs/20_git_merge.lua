@@ -436,6 +436,36 @@ if vim.fn.executable("git") == 1 then
 
   do
     local repo = make_git_repo()
+    write_repo_file(repo, "message.txt", { "committed" })
+    commit_baseline(repo)
+    write_repo_file(repo, "message.txt", { "working tree" })
+
+    local queue = assert((git_mod.queue({ root = repo, mode = "all" }, config.git)))
+    local host = require("diffbandit.panel.commit_host").start(config, queue)
+    local function message()
+      return vim.api.nvim_buf_get_lines(host.panel.commit_buf, 2, 3, false)[1]
+    end
+
+    assert_eq(message(), "", "Standalone panel starts with a blank message")
+    assert(host:set_amend_mode(true))
+    assert_eq(message(), "baseline", "Amend refresh should display the last commit message")
+    assert(host:set_amend_mode(false))
+    assert_eq(message(), "", "Leaving amend should restore the original blank message")
+    assert(host:set_amend_mode(true))
+    assert_eq(message(), "baseline", "Re-entering amend should load the message again")
+
+    vim.api.nvim_buf_set_lines(host.panel.commit_buf, 2, -1, false, { "my draft" })
+    assert(host:set_amend_mode(false))
+    assert_eq(message(), "my draft", "Leaving amend should keep an edited message")
+    assert(host:set_amend_mode(true))
+    assert_eq(message(), "my draft", "Entering amend should not overwrite an existing draft")
+    assert(host:set_amend_mode(false))
+    assert_eq(message(), "my draft", "Leaving amend should keep the existing draft")
+    host:close()
+  end
+
+  do
+    local repo = make_git_repo()
     write_repo_file(repo, "amend.txt", { "base" })
     commit_baseline(repo)
     write_repo_file(repo, "amend.txt", { "committed" })
