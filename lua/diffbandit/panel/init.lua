@@ -1437,6 +1437,19 @@ local function restore_dir_cursor(session, dir_row)
   end
 end
 
+-- A dispatch that throws must still report back, or stage presses stay blocked.
+local function run_stage(panel, dispatch, on_done)
+  local function done(ok, err)
+    panel.stage_in_flight = false
+    on_done(ok, err)
+  end
+  panel.stage_in_flight = true
+  local started, err = pcall(dispatch, done)
+  if not started then
+    done(false, err)
+  end
+end
+
 -- Stage every file under the folder row, collapsed ones included, or unstage
 -- them all once each is fully staged.
 local function toggle_dir_stage(session, dir_row, row_index)
@@ -1459,12 +1472,11 @@ local function toggle_dir_stage(session, dir_row, row_index)
     end
   end
 
-  local entries, states, targets = {}, {}, {}
+  local entries, targets = {}, {}
   for _, item in ipairs(under) do
     if unstage or item.previous ~= "staged" then
       targets[#targets + 1] = item
       entries[#entries + 1] = item.entry
-      states[#states + 1] = item.previous
       panel.stage_states[item.index] = unstage and "unstaged" or "staged"
     end
   end
@@ -1473,7 +1485,9 @@ local function toggle_dir_stage(session, dir_row, row_index)
   end
   M.render(session, nil, { target_row = row_index })
 
-  git.toggle_entries_stage_async(queue.root, entries, queue.opts or {}, unstage, states, function(ok, err)
+  run_stage(panel, function(done)
+    git.toggle_entries_stage_async(queue.root, entries, queue.opts or {}, unstage, done)
+  end, function(ok, err)
     if session.disposed then
       return
     end
@@ -1495,6 +1509,10 @@ end
 function M.toggle_stage(session)
   if is_review_panel(session) then
     nvim.notify_info("staging is disabled in read-only Git review views")
+    return
+  end
+  -- A second Git write would fail on index.lock while the first still holds it.
+  if (session.panel or {}).stage_in_flight then
     return
   end
   local row, row_index = selected_row(session)
@@ -1519,7 +1537,9 @@ function M.toggle_stage(session)
     set_nav_cursor(session, row_index)
   end
 
-  git.toggle_file_stage_async(queue.root, row.entry, queue.opts or {}, previous, function(ok, err)
+  run_stage(panel, function(done)
+    git.toggle_file_stage_async(queue.root, row.entry, queue.opts or {}, previous, done)
+  end, function(ok, err)
     if session.disposed then
       return
     end

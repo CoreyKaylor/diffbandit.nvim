@@ -1221,7 +1221,7 @@ function M.unstage_file(root, entry, opts)
   return unstage_entries(root, { entry }, opts)
 end
 
-function M.toggle_entries_stage_async(root, entries, opts, unstage, _, callback)
+function M.toggle_entries_stage_async(root, entries, opts, unstage, callback)
   local token = pending.begin("jj_toggle_entries_stage")
   vim.schedule(function()
     local ok, err = pcall(function()
@@ -1229,7 +1229,7 @@ function M.toggle_entries_stage_async(root, entries, opts, unstage, _, callback)
     end)
     pending.done(token)
     if not ok then
-      error(err, 0)
+      callback(false, tostring(err))
     end
   end)
 end
@@ -1257,7 +1257,7 @@ function M.toggle_file_stage_async(root, entry, opts, state, callback)
     end)
     pending.done(token)
     if not ok then
-      error(err, 0)
+      callback(false, tostring(err))
     end
   end)
 end
