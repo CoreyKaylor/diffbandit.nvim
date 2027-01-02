@@ -28,7 +28,8 @@ documents without distorting either one.
   (`ui.horizontal_scroll_lock = false` turns that off). Line-number panes follow
   their source panes.
 - Native `'wrap'` (and virtual lines) in the source panes: line numbers, bands, and
-  connectors follow wrapped rows, including `'smoothscroll'`.
+  connectors follow wrapped rows, including `'smoothscroll'`, and respects
+  Neovim's `'diffopt'` `followwrap` setting.
 - Fold unchanged lines (`gzf` / `:DiffBandit fold` / `ui.fold.enabled = true`) in
   both 2-way diffs and 3-way merges, keeping configurable context around each
   hunk with paired `za`/`zo`/`zc`/`zR`/`zM` across panes.

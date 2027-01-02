@@ -475,9 +475,10 @@ function Folder:open_layout()
   self.last_tree_win = left_win
 
   for _, win in ipairs({ left_win, right_win }) do
-    -- The tree panes have no scroll sync: rows line up only while no pane scrolls
-    -- ahead of the others, so the user's 'scrolloff' stays out.
-    set_window_options(win, layout.win_opts.source(nil, { foldcolumn = "0", scrolloff = 0, spell = false }))
+    -- The tree panes have no scroll sync or row map: rows line up only while
+    -- each line occupies one screen row and no pane scrolls ahead of the others,
+    -- so 'wrap' and the user's 'scrolloff' stay out.
+    set_window_options(win, layout.win_opts.source(nil, { foldcolumn = "0", scrolloff = 0, spell = false, wrap = false }))
   end
   set_window_options(gutter_win, layout.win_opts.gutter())
   set_window_width(gutter_win, self.gutter_width)

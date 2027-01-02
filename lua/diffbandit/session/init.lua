@@ -2379,8 +2379,7 @@ function Session:replace_sources(sources, opts)
     if self.right_win and vim.api.nvim_win_is_valid(self.right_win) then
       vim.api.nvim_win_set_buf(self.right_win, self.right_buf)
       -- Window-local options are per (window, buffer); the swap reverted
-      -- them to the new buffer's defaults ('wrap' on desyncs the pane's
-      -- screen rows from its gutters).
+      -- them to the new buffer's defaults, so re-apply the pane options.
       session_layout.apply_right_source_window_options(self)
     end
   elseif not new_right_active and old_right_active then

@@ -114,15 +114,22 @@ function M.fold_fillchars(hide_vert)
   return table.concat(parts, ",")
 end
 
+--- Whether Neovim's 'diffopt' includes `followwrap`, which leaves 'wrap' at
+--- the user's global value instead of forcing nowrap in diff panes.
+function M.follow_wrap()
+  return ("," .. (vim.o.diffopt or "") .. ","):find(",followwrap,", 1, true) ~= nil
+end
+
 -- Source/content pane: cursorline on, no gutter columns. 'scrolloff' -1 defers
 -- to the user's global value, which diff and merge navigation allow for
--- (nvim.jump_context, nvim.scrolloff_rows).
+-- (nvim.jump_context, nvim.scrolloff_rows). 'wrap' follows the user's global
+-- setting when 'diffopt' includes `followwrap`, matching native diff mode.
 function M.win_opts.source(winhl, overrides)
   local opts = {
     number = false,
     relativenumber = false,
     cursorline = true,
-    wrap = false,
+    wrap = M.follow_wrap() and vim.go.wrap == true,
     signcolumn = "no",
     scrolloff = -1,
     sidescrolloff = 0,

@@ -352,9 +352,9 @@ end
 
 -- Window-local options live per (window, buffer): displaying a different
 -- buffer in the window (editable worktree files swapped in by the file
--- queue) silently reverts them to that buffer's defaults — 'wrap' coming
--- back on desyncs the pane's screen rows from its unwrappable gutters,
--- and folds undo ]c alignment. Re-apply after every right-buffer swap.
+-- queue) silently reverts them to that buffer's defaults — e.g. 'wrap'
+-- coming back on without `diffopt+=followwrap`, or folds undoing ]c
+-- alignment. Re-apply after every source-buffer swap.
 -- The windows whose rows line up under a winbar (see util/winbar).
 local function compact_list(...)
   local out = {}

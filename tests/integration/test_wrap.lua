@@ -206,4 +206,169 @@ T["merge edits keep the user's wrap"] = function()
   end
 end
 
+-- Issue #69: respect Neovim's `diffopt` `followwrap` setting in diff buffers.
+T["diffopt followwrap enables wrap in diff panes when wrap is on"] = function()
+  local dir = child_mod.case_dir("wrap-followwrap")
+  child:start()
+  child:lua([[
+    vim.opt.wrap = true
+    vim.opt.diffopt:append("followwrap")
+    -- Launching from a window with local nowrap (e.g. a file tree) still
+    -- follows the user's global 'wrap'.
+    vim.opt_local.wrap = false
+  ]])
+  child:cmd("DiffBandit " .. files .. "/left_wrap.txt " .. files .. "/right_wrap.txt")
+  check(dir, "followwrap-initial")
+
+  local opts = child:lua([[
+    local s = DiffBanditTestSession()
+    return {
+      left = vim.wo[s.left_win].wrap,
+      right = vim.wo[s.right_win].wrap,
+      left_num = vim.wo[s.left_num_win].wrap,
+      connector = vim.wo[s.connector_win].wrap,
+      right_num = vim.wo[s.right_num_win].wrap,
+      left_header = s.left_header_win and vim.wo[s.left_header_win].wrap or false,
+    }
+  ]])
+  MiniTest.expect.equality(opts, {
+    left = true,
+    right = true,
+    left_num = false,
+    connector = false,
+    right_num = false,
+    left_header = false,
+  })
+end
+
+T["diffopt followwrap honors wrap=false and requires followwrap in diffopt"] = function()
+  -- wrap=true without followwrap keeps diff panes unwrapped.
+  child:start()
+  child:lua([[
+    vim.opt.wrap = true
+    vim.opt.diffopt:remove("followwrap")
+  ]])
+  child:cmd("DiffBandit " .. files .. "/left_wrap.txt " .. files .. "/right_wrap.txt")
+  child:settle()
+  local without = child:lua([[
+    local s = DiffBanditTestSession()
+    return { left = vim.wo[s.left_win].wrap, right = vim.wo[s.right_win].wrap }
+  ]])
+  MiniTest.expect.equality(without, { left = false, right = false })
+  child:stop()
+
+  -- wrap=false with followwrap keeps diff panes unwrapped.
+  child:start()
+  child:lua([[
+    vim.opt.wrap = false
+    vim.opt.diffopt:append("followwrap")
+  ]])
+  child:cmd("DiffBandit " .. files .. "/left_wrap.txt " .. files .. "/right_wrap.txt")
+  child:settle()
+  local wrap_off = child:lua([[
+    local s = DiffBanditTestSession()
+    return { left = vim.wo[s.left_win].wrap, right = vim.wo[s.right_win].wrap }
+  ]])
+  MiniTest.expect.equality(wrap_off, { left = false, right = false })
+end
+
+T["diffopt followwrap persists across git queue file switches"] = function()
+  local dir = child_mod.case_dir("wrap-followwrap-queue")
+  local repo = state.init_repo(dir .. "/repo")
+  local long = string.rep("long line text ", 10)
+  state.write(repo .. "/a.txt", { "a1 " .. long, "a2" })
+  state.write(repo .. "/b.txt", { "b1 " .. long, "b2" })
+  state.git(repo, { "add", "a.txt", "b.txt" })
+  state.git(repo, { "commit", "-m", "baseline" })
+  state.write(repo .. "/a.txt", { "a1 changed " .. long, "a2" })
+  state.write(repo .. "/b.txt", { "b1 changed " .. long, "b2" })
+
+  child:start({ cwd = repo })
+  child:lua([[
+    vim.opt.wrap = true
+    vim.opt.diffopt:append("followwrap")
+  ]])
+  child:cmd("DiffBandit git")
+  child:settle()
+  local first = child:lua([[
+    local s = DiffBanditTestSession()
+    return { left = vim.wo[s.left_win].wrap, right = vim.wo[s.right_win].wrap }
+  ]])
+  MiniTest.expect.equality(first, { left = true, right = true })
+
+  child:lua([[DiffBanditTestSession():goto_next_file()]])
+  child:settle()
+  local second = child:lua([[
+    local s = DiffBanditTestSession()
+    return {
+      left = vim.wo[s.left_win].wrap,
+      right = vim.wo[s.right_win].wrap,
+      left_num = vim.wo[s.left_num_win].wrap,
+      right_num = vim.wo[s.right_num_win].wrap,
+    }
+  ]])
+  MiniTest.expect.equality(second, { left = true, right = true, left_num = false, right_num = false })
+end
+
+T["diffopt followwrap applies to merge panes and leaves folder trees unwrapped"] = function()
+  local dir = child_mod.case_dir("wrap-followwrap-merge-folder")
+  local repo = state.init_repo(dir .. "/repo")
+  local long = string.rep("wrapped words ", 12)
+  state.write(repo .. "/conflict.txt", { "one " .. long, "base", "three " .. long })
+  state.git(repo, { "add", "conflict.txt" })
+  state.git(repo, { "commit", "-m", "baseline" })
+  local main = vim.trim(state.git(repo, { "rev-parse", "--abbrev-ref", "HEAD" }))
+  state.git(repo, { "checkout", "-b", "feature" })
+  state.write(repo .. "/conflict.txt", { "one " .. long, "remote", "three " .. long })
+  state.git(repo, { "commit", "-am", "remote change" })
+  state.git(repo, { "checkout", main })
+  state.write(repo .. "/conflict.txt", { "one " .. long, "local", "three " .. long })
+  state.git(repo, { "commit", "-am", "local change" })
+  state.git(repo, { "merge", "feature" }, { allow_fail = true })
+
+  child:start({ cwd = repo })
+  child:lua([[
+    vim.opt.wrap = true
+    vim.opt.diffopt:append("followwrap")
+  ]])
+  child:cmd("DiffBanditMerge conflict.txt")
+  child:settle()
+  local merge_wraps = child:lua([[
+    local m = require("diffbandit.state").sessions[vim.api.nvim_get_current_tabpage()]
+    return {
+      local_win = vim.wo[m.local_win].wrap,
+      result_win = vim.wo[m.result_win].wrap,
+      remote_win = vim.wo[m.remote_win].wrap,
+      local_num = vim.wo[m.local_num_win].wrap,
+      connector = vim.wo[m.local_result_connector_win].wrap,
+    }
+  ]])
+  MiniTest.expect.equality(merge_wraps, {
+    local_win = true,
+    result_win = true,
+    remote_win = true,
+    local_num = false,
+    connector = false,
+  })
+  child:stop()
+
+  -- Folder tree panes have no row map and must remain unwrapped.
+  local left_dir = dir .. "/left_dir"
+  local right_dir = dir .. "/right_dir"
+  state.write(left_dir .. "/very_long_file_name_" .. string.rep("x", 80) .. ".txt", { "a" })
+  state.write(right_dir .. "/very_long_file_name_" .. string.rep("x", 80) .. ".txt", { "b" })
+  child:start()
+  child:lua([[
+    vim.opt.wrap = true
+    vim.opt.diffopt:append("followwrap")
+  ]])
+  child:cmd("DiffBanditFolder " .. left_dir .. " " .. right_dir)
+  child:settle()
+  local folder_wraps = child:lua([[
+    local f = require("diffbandit.state").sessions[vim.api.nvim_get_current_tabpage()]
+    return { left = vim.wo[f.left_win].wrap, right = vim.wo[f.right_win].wrap }
+  ]])
+  MiniTest.expect.equality(folder_wraps, { left = false, right = false })
+end
+
 return T
