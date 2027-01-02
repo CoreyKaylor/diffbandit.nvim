@@ -940,7 +940,8 @@ function M.review_details(queue)
     local walk = (queue or {}).log_walk
     return {
       title = (commit.short_hash or review.target or "Commit") .. " " .. (commit.subject or ""),
-      subtitle = walk and string.format("Commit %d of %d in the log", walk.index, #walk.commits) or "Commit changes",
+      subtitle = walk and string.format("Commit %d of %d%s in the log", walk.index, #walk.commits,
+        walk.browser and walk.browser.more and "+" or "") or "Commit changes",
       base = review.base,
       target = review.target,
       author = commit.author,

@@ -357,6 +357,16 @@ esac
     vcs.log_stats_async(dir, { all = true }, function(s) stats_res = s end)
     assert_eq(vim.wait(2000, function() return stats_res ~= nil end, 15), true, "log_stats_async completes")
     assert_eq(stats_res[c2] and stats_res[c2].files, 2, "log_stats_async parses file count")
+    stats_res = nil
+    vcs.log_stats_async(dir, { hashes = { c2, c1 } }, function(s) stats_res = s end)
+    assert_eq(vim.wait(2000, function() return stats_res ~= nil end, 15), true, "log_stats_async measures named commits")
+    assert_eq(vim.tbl_count(stats_res), 2, "log_stats_async measures only the named commits")
+    local page_res
+    local whole = assert(vcs.log(dir, { all = true }))
+    vcs.log_async(dir, { all = true, skip = 1, max_count = 1 }, function(p) page_res = p end)
+    assert_eq(vim.wait(2000, function() return page_res ~= nil end, 15), true, "log_async completes")
+    assert_eq(#page_res, 1, "log_async reads one page")
+    assert_eq(vim.deep_equal(page_res[1], whole[2]), true, "log_async skips the newest commits")
 
     local det_res
     vcs.commit_details_async(dir, c2, nil, function(d) det_res = d end)

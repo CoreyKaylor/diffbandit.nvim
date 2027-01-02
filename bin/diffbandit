@@ -27,7 +27,7 @@ usage: diffbandit [--cached] [--no-untracked] [<rev> [<rev>] | <a>..<b> | <a>...
   compare <base> <target>
                   read-only review, the same as <base>...<target>
   log             commit log browser; Enter reviews a commit
-                  (latest 1000 commits unless -n is given)
+                  (-n limits how many commits it lists)
   stash [<n>]     read-only review of stash@{<n>} (default 0)
 
 A subcommand wins over a branch or path with the same name; write

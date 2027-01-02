@@ -694,11 +694,12 @@ local log_template = table.concat({
   "description",
 }, ' ++ "\\x1f" ++ ') .. ' ++ "\\x1e"'
 
-local function parse_log(output)
+-- Leaves out the first `skip` records (jj log has no offset of its own).
+local function parse_log(output, skip)
   local commits = {}
-  for _, record in ipairs(git._private.split_char(output or "", "\30")) do
+  for index, record in ipairs(git._private.split_char(output or "", "\30")) do
     record = record:gsub("^\n", "")
-    if record ~= "" then
+    if index > (skip or 0) and record ~= "" then
       local f = git._private.split_char(record, "\31")
       commits[#commits + 1] = {
         hash = f[1],
@@ -720,10 +721,7 @@ local function parse_log(output)
   return commits
 end
 
--- opts: { rev (revset), all, max_count, pathspecs }. Without a revset jj's
--- own `revsets.log` default applies.
-function M.log(root, opts)
-  opts = opts or {}
+local function log_args(root, opts)
   local args = { "log", "--no-graph", "-T", log_template }
   local revset = opts.rev
   if opts.all then
@@ -735,9 +733,17 @@ function M.log(root, opts)
   end
   if opts.max_count then
     args[#args + 1] = "--limit"
-    args[#args + 1] = tostring(opts.max_count)
+    args[#args + 1] = tostring(opts.max_count + (opts.skip or 0))
   end
   append_filesets(args, root, opts.pathspecs or {})
+  return args
+end
+
+-- opts: { rev (revset), all, max_count, skip, pathspecs }. Without a revset
+-- jj's own `revsets.log` default applies.
+function M.log(root, opts)
+  opts = opts or {}
+  local args = log_args(root, opts)
   local output, err
   if opts.read_only then
     output, err = jj_read(root, args)
@@ -747,7 +753,27 @@ function M.log(root, opts)
   if not output then
     return nil, err
   end
-  return parse_log(output), nil
+  return parse_log(output, opts.skip), nil
+end
+
+-- M.log without blocking and without snapshotting the working copy: it reads
+-- later pages of a log M.log opened. callback(commits | nil, err)
+function M.log_async(root, opts, callback)
+  opts = opts or {}
+  local cmd = jj_cmd(root, log_args(root, opts), { ignore_working_copy = true })
+  local function done(ok, err, output)
+    if not ok then
+      callback(nil, err)
+      return
+    end
+    callback(parse_log(output, opts.skip), nil)
+  end
+  if not process.run_async(cmd, done, { cwd = root }) then
+    local output, err = process.run(cmd, { cwd = root })
+    vim.schedule(function()
+      done(output ~= nil, err, output)
+    end)
+  end
 end
 
 function M.commit_metadata(root, rev)

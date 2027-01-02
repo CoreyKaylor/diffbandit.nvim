@@ -299,7 +299,7 @@ do
   review:close()
   assert_eq(launcher.has_live_view(), true, "the log stays open after the review closes")
   browser = assert((launcher.launch({ "log" }, { cwd = repo })))
-  assert_eq(#browser.commits, 2, "without -n the log lists the history (up to the default cap)")
+  assert_eq(#browser.commits, 2, "without -n the log lists the history")
   state.unregister_view(browser)
   vim.cmd("tabclose")
 

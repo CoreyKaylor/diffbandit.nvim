@@ -295,6 +295,9 @@ local defaults = {
     },
     -- The log browser (:DiffBanditGitLog).
     log = {
+      -- Commits read at a time. The log opens on the newest page and reads
+      -- older ones as the cursor or the scroll nears the end of the list.
+      page_size = 200,
       -- A pane beside the log showing the commit under the cursor: full
       -- message, author/committer, refs, and its files with line counts.
       details = true,

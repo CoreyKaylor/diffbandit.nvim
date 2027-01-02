@@ -156,6 +156,12 @@ COMMANDS                                            *diffbandit-commands*
         dock and shows it again. `git.log.dock = false` turns the dock off;
         the log then stays open and reviews open in their own tab.
 
+        The history loads `git.log.page_size` commits at a time. Older ones
+        are read in the background as the cursor or the scroll nears the end
+        of the list, and a `+` after the header's count means there are more.
+        `/` filters by hash, author, ref or message, and searches back
+        through the history until the matches fill the list.
+
         Each row shows the hash, age, author, lines added and removed, refs,
         and subject; the counts fill in once git has measured them. A detail
         pane beside the list shows the commit under the cursor: refs, author
@@ -615,8 +621,8 @@ Subcommands:
 <
 `compare` keeps the commit panel and the editable working tree; hunk
 staging stages only a hunk's pending lines, never committed ones. The log
-loads the latest 1000 commits unless `-n` is given, and closing a review
-opened from it returns to the log. A subcommand wins over a branch or path
+lists the whole history, a page at a time, unless `-n` limits it, and closing
+a review opened from it returns to the log. A subcommand wins over a branch or path
 of the same name: `diffbandit -- log` means the path.
 
 The launcher uses your normal nvim config and runs |:DiffBanditLaunch|, so a
@@ -847,6 +853,7 @@ Common configuration:
         focus_dock = "L",    -- focus the docked log
       },
       log = {
+        page_size = 200,           -- commits read at a time as you scroll
         details = true,            -- detail pane beside the log
         details_width = 0.4,       -- fraction of the log window it takes
         details_min_columns = 100, -- narrower logs open without it

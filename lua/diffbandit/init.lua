@@ -572,7 +572,18 @@ local function log_goto(session, target, delta, opts)
   end
   local role = opts.role or focused_role(session)
   local next_session, commit, skipped
-  while walk.commits[target] do
+  while true do
+    if not walk.commits[target] and delta > 0 and walk.browser then
+      -- Past the loaded commits: the log may have older ones to read.
+      local commits, row = require("diffbandit.util.log_view").after_last(walk.browser, walk.commits)
+      if commits then
+        walk = vim.tbl_extend("force", {}, walk, { commits = commits })
+        target = row
+      end
+    end
+    if not walk.commits[target] then
+      break
+    end
     commit = walk.commits[target]
     next_session = M.git_commit(commit.hash, vim.tbl_extend("force", {}, walk.opts or {}, {
       log_walk = vim.tbl_extend("force", {}, walk, { index = target }),

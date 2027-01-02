@@ -68,10 +68,15 @@ function M.run_many(cmds)
   return results
 end
 
-function M.run_async(cmd, callback)
+-- opts: env and cwd, as for run().
+function M.run_async(cmd, callback, opts)
   if vim.system then
     local token = pending.begin("process")
-    local ok, spawn_err = pcall(vim.system, cmd, { text = false }, function(result)
+    local ok, spawn_err = pcall(vim.system, cmd, {
+      text = false,
+      env = opts and opts.env or nil,
+      cwd = opts and opts.cwd or nil,
+    }, function(result)
       local err
       if result.code ~= 0 then
         err = vim.trim(result.stderr or result.stdout or "")

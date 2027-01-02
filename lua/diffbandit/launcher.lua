@@ -392,10 +392,6 @@ local function watch_for_quit()
   })
 end
 
--- Commits the launcher's log loads unless -n says otherwise: git log over a
--- long history is slow, and the browser is for recent work.
-M.LOG_DEFAULT_COUNT = 1000
-
 -- `compare` without a target: the working tree (commits, staged, unstaged,
 -- untracked) against where the branch left its base, with the commit panel.
 function M.launch_compare_worktree(diffbandit, root, plan)
@@ -465,7 +461,6 @@ function M.launch(args, opts)
     host, err = M.launch_compare_worktree(diffbandit, root, plan)
   elseif plan.kind == "log" then
     plan.opts.fill = true
-    plan.opts.max_count = plan.opts.max_count or M.LOG_DEFAULT_COUNT
     host, err = diffbandit.git_log(plan.opts)
   elseif plan.kind == "commit" then
     host, err = diffbandit.git_commit(plan.rev, plan.opts)
