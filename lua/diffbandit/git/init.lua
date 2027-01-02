@@ -3190,7 +3190,7 @@ function M.amend_base(root)
 end
 
 function M.has_staged_changes(root, path, base)
-  local args = { "diff", "--cached", "--name-only" }
+  local args = { "--literal-pathspecs", "diff", "--cached", "--name-only" }
   if type(base) == "string" and base ~= "" then
     args[#args + 1] = base
   end
@@ -3203,12 +3203,12 @@ function M.has_staged_changes(root, path, base)
 end
 
 local function has_untracked_file(root, path)
-  local output = git_output(root, { "ls-files", "--others", "--exclude-standard", "--", path })
+  local output = git_output(root, { "--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "--", path })
   return output and vim.trim(output) ~= ""
 end
 
 local function has_worktree_changes(root, path)
-  local code = git_exit_code(root, { "diff", "--quiet", "--", path })
+  local code = git_exit_code(root, { "--literal-pathspecs", "diff", "--quiet", "--", path })
   return code == 1 or has_untracked_file(root, path)
 end
 
@@ -3354,27 +3354,38 @@ local function untracked_path_set(root, path)
   return set, nil
 end
 
-local function stage_args(entry)
-  local args = { "add", "-A" }
-  append_pathspecs(args, entry_paths(entry))
+local function entries_paths(entries)
+  local paths = {}
+  for _, entry in ipairs(entries) do
+    for _, path in ipairs(entry_paths(entry)) do
+      -- update-index silently skips a nested repository listed as "dir/".
+      paths[#paths + 1] = (path:gsub("/$", ""))
+    end
+  end
+  return paths
+end
+
+-- Unlike `git add`, update-index takes literal paths and accepts a rename's already removed old path.
+local function stage_args(entries)
+  local args = { "update-index", "--add", "--remove", "--replace" }
+  append_pathspecs(args, entries_paths(entries))
   return args
 end
 
-local function unstage_args(entry, opts)
-  local args = { "restore", "--staged" }
+local function unstage_args(entries, opts)
+  local args = { "--literal-pathspecs", "restore", "--staged" }
   local stage_base = stage_base_from_opts(opts)
   if stage_base and stage_base ~= "" then
     args[#args + 1] = "--source=" .. stage_base
   end
-  append_pathspecs(args, entry_paths(entry))
+  append_pathspecs(args, entries_paths(entries))
   return args
 end
 
--- In an unborn repository there is no HEAD to restore from. Removing the
--- path from the index is the equivalent of unstaging the file.
-local function unstage_fallback_args(entry)
-  local args = { "rm", "--cached", "-r", "--ignore-unmatch" }
-  append_pathspecs(args, entry_paths(entry))
+-- An unborn repository has no HEAD to restore from, so unstaging removes the path from the index.
+local function unstage_fallback_args(entries)
+  local args = { "--literal-pathspecs", "rm", "--cached", "-r", "--ignore-unmatch" }
+  append_pathspecs(args, entries_paths(entries))
   return args
 end
 
@@ -3382,7 +3393,7 @@ function M.stage_file(root, entry)
   if not root or not entry or not entry.path then
     return false, "no Git file entry to stage"
   end
-  local _, err = git_output(root, stage_args(entry))
+  local _, err = git_output(root, stage_args({ entry }))
   return err == nil, err
 end
 
@@ -3391,12 +3402,12 @@ function M.unstage_file(root, entry, opts)
     return false, "no Git file entry to unstage"
   end
 
-  local _, err = git_output(root, unstage_args(entry, opts))
+  local _, err = git_output(root, unstage_args({ entry }, opts))
   if not err then
     return true, nil
   end
 
-  local _, rm_err = git_output(root, unstage_fallback_args(entry))
+  local _, rm_err = git_output(root, unstage_fallback_args({ entry }))
   return rm_err == nil, rm_err or err
 end
 
@@ -3481,6 +3492,28 @@ function M.append_gitignore(root, pattern)
   return true, nil
 end
 
+-- One command for all entries, so the index is locked once.
+function M.toggle_entries_stage_async(root, entries, opts, unstage, callback)
+  if not root or #entries == 0 then
+    vim.schedule(function()
+      callback(false, "no Git file entries to stage")
+    end)
+    return
+  end
+
+  local args = unstage and unstage_args(entries, opts) or stage_args(entries)
+  git_async(root, args, function(ok, err)
+    if ok or not unstage then
+      callback(ok, err)
+      return
+    end
+
+    git_async(root, unstage_fallback_args(entries), function(rm_ok, rm_err)
+      callback(rm_ok, rm_err or err)
+    end)
+  end)
+end
+
 function M.toggle_file_stage_async(root, entry, opts, state, callback)
   if not root or not entry or not entry.path then
     vim.schedule(function()
@@ -3495,17 +3528,7 @@ function M.toggle_file_stage_async(root, entry, opts, state, callback)
     unstage = state == "staged" or state == "partial"
   end
 
-  local args = unstage and unstage_args(entry, opts) or stage_args(entry)
-  git_async(root, args, function(ok, err)
-    if ok or not unstage then
-      callback(ok, err)
-      return
-    end
-
-    git_async(root, unstage_fallback_args(entry), function(rm_ok, rm_err)
-      callback(rm_ok, rm_err or err)
-    end)
-  end)
+  M.toggle_entries_stage_async(root, { entry }, opts, unstage, callback)
 end
 
 function M.has_any_staged_changes(root)

@@ -1209,26 +1209,55 @@ local function entry_filesets(root, entry)
   return args
 end
 
-function M.stage_file(root, entry, opts)
+local function entries_filesets(root, entries)
+  local args = { "--" }
+  for _, entry in ipairs(entries) do
+    vim.list_extend(args, entry_filesets(root, entry), 2)
+  end
+  return args
+end
+
+local function stage_entries(root, entries, opts)
   local ready, err = M.prepare_stage(root, opts, "stage")
   if not ready then
     return false, err
   end
   local args = { "squash", "--from", "@", "--into", M.STAGE_REV, "--keep-emptied", "--use-destination-message" }
-  vim.list_extend(args, entry_filesets(root, entry))
+  vim.list_extend(args, entries_filesets(root, entries))
   local _, run_err = jj_output(root, args)
   return run_err == nil, run_err
 end
 
-function M.unstage_file(root, entry, opts)
+local function unstage_entries(root, entries, opts)
   local ready, prep_err = M.prepare_stage(root, opts, "unstage")
   if not ready then
     return false, prep_err
   end
   local args = { "restore", "--from", M.STAGE_BASE, "--into", M.STAGE_REV, "--restore-descendants" }
-  vim.list_extend(args, entry_filesets(root, entry))
+  vim.list_extend(args, entries_filesets(root, entries))
   local _, err = jj_output(root, args)
   return err == nil, err
+end
+
+function M.stage_file(root, entry, opts)
+  return stage_entries(root, { entry }, opts)
+end
+
+function M.unstage_file(root, entry, opts)
+  return unstage_entries(root, { entry }, opts)
+end
+
+function M.toggle_entries_stage_async(root, entries, opts, unstage, callback)
+  local token = pending.begin("jj_toggle_entries_stage")
+  vim.schedule(function()
+    local ok, err = pcall(function()
+      callback((unstage and unstage_entries or stage_entries)(root, entries, opts))
+    end)
+    pending.done(token)
+    if not ok then
+      callback(false, tostring(err))
+    end
+  end)
 end
 
 function M.toggle_file_stage(root, entry, opts)
@@ -1254,7 +1283,7 @@ function M.toggle_file_stage_async(root, entry, opts, state, callback)
     end)
     pending.done(token)
     if not ok then
-      error(err, 0)
+      callback(false, tostring(err))
     end
   end)
 end

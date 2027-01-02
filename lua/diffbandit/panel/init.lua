@@ -1418,12 +1418,109 @@ function M.navigate_file(session, direction)
   panel_api.goto_queue_file(session, current + delta, "top", { preserve_focus = true })
 end
 
+-- Put the cursor back on a folder row after a refresh. Staging untracked files
+-- moves them to another group, so fall back to the same folder in any group.
+local function restore_dir_cursor(session, dir_row)
+  local fallback
+  for index, row in ipairs((session.panel or {}).rows or {}) do
+    if row.type == "dir" then
+      if row.key == dir_row.key then
+        set_nav_cursor(session, index)
+        return
+      end
+      if row.dir == dir_row.dir then
+        fallback = fallback or index
+      end
+    end
+  end
+  if fallback then
+    set_nav_cursor(session, fallback)
+  end
+end
+
+-- A dispatch that throws must still report back, or stage presses stay blocked.
+local function run_stage(panel, dispatch, on_done)
+  local function done(ok, err)
+    panel.stage_in_flight = false
+    on_done(ok, err)
+  end
+  panel.stage_in_flight = true
+  local started, err = pcall(dispatch, done)
+  if not started then
+    done(false, err)
+  end
+end
+
+-- Stage every file under the folder row, collapsed ones included, or unstage
+-- them all once each is fully staged.
+local function toggle_dir_stage(session, dir_row, row_index)
+  if dir_row.group == "Merge Conflicts" then
+    nvim.notify_info("resolve merge conflicts before staging " .. dir_row.dir)
+    return
+  end
+  local queue = session.file_queue or {}
+  local panel = session.panel
+  panel.stage_states = panel.stage_states or {}
+
+  local prefix = dir_row.dir .. "/"
+  local under = {}
+  local unstage = true
+  for index, entry in ipairs(queue.entries or {}) do
+    if row_group(entry) == dir_row.group and (entry.path or ""):sub(1, #prefix) == prefix then
+      local previous = panel.stage_states[index] or "unstaged"
+      under[#under + 1] = { index = index, entry = entry, previous = previous }
+      unstage = unstage and previous == "staged"
+    end
+  end
+
+  local entries, targets = {}, {}
+  for _, item in ipairs(under) do
+    if unstage or item.previous ~= "staged" then
+      targets[#targets + 1] = item
+      entries[#entries + 1] = item.entry
+      panel.stage_states[item.index] = unstage and "unstaged" or "staged"
+    end
+  end
+  if #entries == 0 then
+    return
+  end
+  M.render(session, nil, { target_row = row_index })
+
+  run_stage(panel, function(done)
+    git.toggle_entries_stage_async(queue.root, entries, queue.opts or {}, unstage, done)
+  end, function(ok, err)
+    if session.disposed then
+      return
+    end
+    if not ok then
+      for _, item in ipairs(targets) do
+        panel.stage_states[item.index] = item.previous
+      end
+      M.render(session, nil, { target_row = row_index })
+      nvim.notify_info(tostring(err))
+      return
+    end
+    if panel_api.has(session, "refresh_git_queue") then
+      panel_api.refresh_git_queue(session)
+      restore_dir_cursor(session, dir_row)
+    end
+  end)
+end
+
 function M.toggle_stage(session)
   if is_review_panel(session) then
     nvim.notify_info("staging is disabled in read-only Git review views")
     return
   end
+  -- A second Git write would fail on index.lock while the first still holds it.
+  if (session.panel or {}).stage_in_flight then
+    return
+  end
   local row, row_index = selected_row(session)
+  if row and row.type == "dir" then
+    toggle_dir_stage(session, row, row_index)
+    return
+  end
   if not row or row.type ~= "file" then
     return
   end
@@ -1441,7 +1538,9 @@ function M.toggle_stage(session)
     set_nav_cursor(session, row_index)
   end
 
-  git.toggle_file_stage_async(queue.root, row.entry, queue.opts or {}, previous, function(ok, err)
+  run_stage(panel, function(done)
+    git.toggle_file_stage_async(queue.root, row.entry, queue.opts or {}, previous, done)
+  end, function(ok, err)
     if session.disposed then
       return
     end
@@ -1829,7 +1928,7 @@ function M.setup_keymaps(session)
     { buf = "nav", lhs = fold_toggle_key, fn = function() panel_api.toggle_fold_unchanged(session) end,
       when = can_fold and fold_toggle_key ~= nil, section = "View", desc = "Toggle folding unchanged lines" },
     { buf = "nav", lhs = keys.toggle_stage, fn = function() M.toggle_stage(session) end, when = show_staging,
-      section = "Staging and actions", desc = "Stage or unstage the selected file" },
+      section = "Staging and actions", desc = "Stage or unstage the selected file or folder" },
     { buf = "nav", lhs = keys.file_actions, fn = function() M.open_file_actions(session) end, when = not review,
       section = "Staging and actions", desc = "File actions (discard, delete, ignore, ...)" },
     { buf = "nav", lhs = keys.focus_commit, fn = function() M.focus_commit(session) end, when = review or show_staging,

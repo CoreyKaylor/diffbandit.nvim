@@ -757,7 +757,7 @@ and every other file switch, and focusing the panel puts the cursor on it.
 | `<CR>` | Focus the diff for the selected file |
 | `]c` / `[c` | Navigate hunks in the selected file preview |
 | `J` / `K` | Scroll the previewed diff half a page down or up, keeping the cursor in the panel (a count scrolls that many half pages; `git.panel.keys.scroll_diff_down` / `scroll_diff_up`) |
-| `<Space>` | Toggle staged state for the selected file |
+| `<Space>` | Toggle staged state for the selected file; on a tree-view folder, stage every file under it, or unstage them all once each is fully staged |
 | `a` | Open file actions for the selected file |
 | `gf` | Open the selected file in a new tab at the active hunk (the first, or the one `]c`/`[c` moved to) |
 | `cc` | Focus the commit message window |

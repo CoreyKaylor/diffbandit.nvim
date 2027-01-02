@@ -767,6 +767,195 @@ if vim.fn.executable("git") == 1 then
   end
 
   do
+    local pending = require("diffbandit.util.pending")
+    local function settle()
+      vim.wait(5000, function()
+        return pending.idle()
+      end)
+    end
+
+    local function with_panel(repo, run)
+      local nav_buf = vim.api.nvim_create_buf(false, true)
+      local previous_win = vim.api.nvim_get_current_win()
+      vim.cmd("topleft vsplit")
+      local nav_win = vim.api.nvim_get_current_win()
+      vim.api.nvim_win_set_buf(nav_win, nav_buf)
+      local session = {
+        ns = vim.api.nvim_create_namespace("DiffBanditPanelStageTest"),
+        config = config,
+        file_queue = assert((git_mod.queue({ root = repo, mode = "all" }, config.git))),
+        panel = { nav_buf = nav_buf, nav_win = nav_win, view = "tree", collapsed_dirs = {} },
+      }
+      session.refresh_git_queue = function()
+        session.file_queue = assert((git_mod.queue({ root = repo, mode = "all" }, config.git)))
+        panel_mod.render(session, nil, { refresh_stage_states = true })
+      end
+      panel_mod.render(session, nil, { refresh_stage_states = true })
+
+      local function put_cursor(kind, path)
+        for index, row in ipairs(session.panel.rows) do
+          if row.type == kind and (row.dir == path or (row.entry or {}).path == path) then
+            vim.api.nvim_win_set_cursor(nav_win, { index, 0 })
+            return
+          end
+        end
+        error("no " .. kind .. " row for " .. path)
+      end
+      run(session, put_cursor)
+
+      vim.api.nvim_win_close(nav_win, true)
+      vim.api.nvim_set_current_win(previous_win)
+      vim.api.nvim_buf_delete(nav_buf, { force = true })
+    end
+
+    local function read_staged(repo)
+      return git_test_command({ "diff", "--cached", "--name-status" }, repo)
+    end
+
+    -- <Space> on a folder row stages and unstages everything under it.
+    do
+    local repo = make_git_repo()
+    write_repo_file(repo, "dir/a.txt", { "a" })
+    write_repo_file(repo, "dir/gone.txt", { "gone" })
+    write_repo_file(repo, "dir/sub/old.txt", { "one", "two", "three", "four" })
+    write_repo_file(repo, "outside.txt", { "outside" })
+    commit_baseline(repo)
+    write_repo_file(repo, "dir/a.txt", { "a", "changed" })
+    write_repo_file(repo, "outside.txt", { "outside", "changed" })
+    -- Already staged paths that no longer match anything in the worktree.
+    git_test_command({ "rm", "dir/gone.txt" }, repo)
+    git_test_command({ "mv", "dir/sub/old.txt", "dir/sub/new.txt" }, repo)
+    write_repo_file(repo, "dir/sub/new.txt", { "one", "two", "three", "four", "five" })
+
+    with_panel(repo, function(session, put_cursor)
+      local function toggle(dir)
+        put_cursor("dir", dir)
+        panel_mod.toggle_stage(session)
+        settle()
+        local cursor = vim.api.nvim_win_get_cursor(session.panel.nav_win)[1]
+        assert_eq(session.panel.rows[cursor].dir, dir, "Cursor stays on the toggled folder")
+      end
+
+      toggle("dir")
+      assert_eq(git_test_command({ "status", "--porcelain" }, repo), table.concat({
+        "M  dir/a.txt",
+        "D  dir/gone.txt",
+        "R  dir/sub/old.txt -> dir/sub/new.txt",
+        " M outside.txt",
+        "",
+      }, "\n"), "Staging a folder stages every file under it and nothing else")
+
+      toggle("dir")
+      assert_eq(read_staged(repo), "", "Toggling a fully staged folder unstages it")
+    end)
+    end
+
+    do
+      local repo = make_git_repo()
+      write_repo_file(repo, "app/[id]/page.js", { "a" })
+      write_repo_file(repo, "app/i/page.js", { "a" })
+      commit_baseline(repo)
+      write_repo_file(repo, "app/[id]/page.js", { "b" })
+      write_repo_file(repo, "app/i/page.js", { "b" })
+
+      with_panel(repo, function(session, put_cursor)
+        for _, target in ipairs({ { "dir", "app/[id]" }, { "file", "app/[id]/page.js" } }) do
+          put_cursor(target[1], target[2])
+          panel_mod.toggle_stage(session)
+          settle()
+          assert_eq(read_staged(repo), "M\tapp/[id]/page.js\n",
+            "Staging a " .. target[1] .. " treats its path literally")
+
+          git_test_command({ "add", "app/i/page.js" }, repo)
+          session.refresh_git_queue()
+          put_cursor(target[1], target[2])
+          panel_mod.toggle_stage(session)
+          settle()
+          assert_eq(read_staged(repo), "M\tapp/i/page.js\n",
+            "Unstaging a " .. target[1] .. " treats its path literally")
+
+          git_test_command({ "reset", "-q" }, repo)
+          session.refresh_git_queue()
+        end
+      end)
+
+      git_test_command({ "add", "app/i/page.js" }, repo)
+      assert(git_mod.toggle_file_stage(repo, { path = "app/[id]/page.js" }))
+      assert_eq(read_staged(repo), "M\tapp/[id]/page.js\nM\tapp/i/page.js\n",
+        "The stage state check treats the path literally")
+    end
+
+    do
+      local repo = make_git_repo()
+      write_repo_file(repo, "dir/old.txt", { "one", "two", "three", "four" })
+      commit_baseline(repo)
+      assert(os.rename(repo .. "/dir/old.txt", repo .. "/dir/new.txt"))
+      git_test_command({ "add", "dir/new.txt" }, repo)
+
+      with_panel(repo, function(session, put_cursor)
+        put_cursor("dir", "dir")
+        panel_mod.toggle_stage(session)
+        settle()
+        assert_eq(read_staged(repo), "R100\tdir/old.txt\tdir/new.txt\n",
+          "Staging a folder completes a partly staged rename")
+      end)
+    end
+
+    do
+      local repo = make_git_repo()
+      write_repo_file(repo, "dir/a.txt", { "a" })
+      commit_baseline(repo)
+      write_repo_file(repo, "dir/a.txt", { "b" })
+
+      with_panel(repo, function(session, put_cursor)
+        local original_notify = vim.notify
+        local notices = {}
+        vim.notify = function(message)
+          notices[#notices + 1] = message
+        end
+        put_cursor("dir", "dir")
+        panel_mod.toggle_stage(session)
+        panel_mod.toggle_stage(session)
+        put_cursor("file", "dir/a.txt")
+        panel_mod.toggle_stage(session)
+        settle()
+        vim.notify = original_notify
+        assert_eq(#notices, 0, "Presses during a running stage raise no Git error")
+        assert_eq(read_staged(repo), "M\tdir/a.txt\n", "Presses during a running stage are ignored")
+
+        put_cursor("file", "dir/a.txt")
+        panel_mod.toggle_stage(session)
+        settle()
+        assert_eq(read_staged(repo), "", "Stage presses work again once the stage finishes")
+
+        local backend = require("diffbandit.git")
+        for _, target in ipairs({ { "dir", "dir", "entries" }, { "file", "dir/a.txt", "file" } }) do
+          local name = "toggle_" .. target[3] .. "_stage_async"
+          local original = backend[name]
+          backend[name] = function()
+            error("spawn failed")
+          end
+          vim.notify = function(message)
+            notices[#notices + 1] = message
+          end
+          put_cursor(target[1], target[2])
+          local ok = pcall(panel_mod.toggle_stage, session)
+          backend[name] = original
+          vim.notify = original_notify
+          assert_eq(ok, true, "A failed " .. target[1] .. " dispatch is reported, not raised")
+
+          put_cursor(target[1], target[2])
+          panel_mod.toggle_stage(session)
+          settle()
+          assert_eq(read_staged(repo), "M\tdir/a.txt\n", "A failed " .. target[1] .. " dispatch can be retried")
+          git_test_command({ "reset", "-q" }, repo)
+          session.refresh_git_queue()
+        end
+      end)
+    end
+  end
+
+  do
     local nav_buf = vim.api.nvim_create_buf(false, true)
     local original_file_stage_states = git_mod.file_stage_states
     local called = false
