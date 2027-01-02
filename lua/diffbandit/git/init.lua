@@ -3446,6 +3446,51 @@ function M.append_gitignore(root, pattern)
   return true, nil
 end
 
+-- Stage or unstage several entries in one command, so the index is locked once.
+-- `states` parallels `entries`.
+function M.toggle_entries_stage_async(root, entries, opts, unstage, states, callback)
+  local paths = {}
+  for index, entry in ipairs(entries or {}) do
+    -- A partly staged rename has already dropped its old path from the index,
+    -- and `git add` fails on a path that matches nothing.
+    if not unstage and states[index] == "partial" then
+      paths[#paths + 1] = entry.path
+    else
+      vim.list_extend(paths, entry_paths(entry))
+    end
+  end
+  if not root or #paths == 0 then
+    vim.schedule(function()
+      callback(false, "no Git file entries to stage")
+    end)
+    return
+  end
+
+  local args, fallback
+  if unstage then
+    args = { "restore", "--staged" }
+    local stage_base = stage_base_from_opts(opts)
+    if stage_base and stage_base ~= "" then
+      args[#args + 1] = "--source=" .. stage_base
+    end
+    fallback = { "rm", "--cached", "-r", "--ignore-unmatch" }
+    append_pathspecs(fallback, paths)
+  else
+    args = { "add", "-A" }
+  end
+  append_pathspecs(args, paths)
+
+  git_async(root, args, function(ok, err)
+    if ok or not fallback then
+      callback(ok, err)
+      return
+    end
+    git_async(root, fallback, function(rm_ok, rm_err)
+      callback(rm_ok, rm_err or err)
+    end)
+  end)
+end
+
 function M.toggle_file_stage_async(root, entry, opts, state, callback)
   if not root or not entry or not entry.path then
     vim.schedule(function()

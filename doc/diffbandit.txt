@@ -693,7 +693,9 @@ Panel mappings:
                 cursor stays in the panel; a count scrolls that many half
                 pages. The scroll lock moves the other pane. In a read-only
                 review they work from the details window too.
-  <Space>       Toggle staged state for the selected file.
+  <Space>       Toggle staged state for the selected file. On a tree-view
+                folder, stage every file under it, or unstage them all once
+                each is fully staged.
   a             Open file actions for the selected file.
   gf            Open the selected file in a new tab at the active hunk: the
                 first hunk, or the one ]c / [c moved to. See |diffbandit-gf|.

@@ -766,6 +766,73 @@ if vim.fn.executable("git") == 1 then
     vim.api.nvim_buf_delete(nav_buf, { force = true })
   end
 
+  -- <Space> on a folder row stages and unstages everything under it.
+  do
+    local repo = make_git_repo()
+    write_repo_file(repo, "dir/a.txt", { "a" })
+    write_repo_file(repo, "dir/gone.txt", { "gone" })
+    write_repo_file(repo, "dir/sub/old.txt", { "one", "two", "three", "four" })
+    write_repo_file(repo, "outside.txt", { "outside" })
+    commit_baseline(repo)
+    write_repo_file(repo, "dir/a.txt", { "a", "changed" })
+    write_repo_file(repo, "outside.txt", { "outside", "changed" })
+    -- Already staged paths that no longer match anything in the worktree.
+    git_test_command({ "rm", "dir/gone.txt" }, repo)
+    git_test_command({ "mv", "dir/sub/old.txt", "dir/sub/new.txt" }, repo)
+    write_repo_file(repo, "dir/sub/new.txt", { "one", "two", "three", "four", "five" })
+
+    local nav_buf = vim.api.nvim_create_buf(false, true)
+    local previous_win = vim.api.nvim_get_current_win()
+    vim.cmd("topleft vsplit")
+    local nav_win = vim.api.nvim_get_current_win()
+    vim.api.nvim_win_set_buf(nav_win, nav_buf)
+    local session = {
+      ns = vim.api.nvim_create_namespace("DiffBanditPanelFolderStageTest"),
+      config = config,
+      file_queue = assert((git_mod.queue({ root = repo, mode = "all" }, config.git))),
+      panel = { nav_buf = nav_buf, nav_win = nav_win, view = "tree", collapsed_dirs = {} },
+    }
+    session.refresh_git_queue = function()
+      session.file_queue = assert((git_mod.queue({ root = repo, mode = "all" }, config.git)))
+      panel_mod.render(session, nil, { refresh_stage_states = true })
+    end
+    panel_mod.render(session, nil, { refresh_stage_states = true })
+
+    local function toggle(dir)
+      for index, row in ipairs(session.panel.rows) do
+        if row.dir == dir then
+          vim.api.nvim_win_set_cursor(nav_win, { index, 0 })
+        end
+      end
+      panel_mod.toggle_stage(session)
+      vim.wait(5000, function()
+        return require("diffbandit.util.pending").idle()
+      end)
+      assert_eq(session.panel.rows[vim.api.nvim_win_get_cursor(nav_win)[1]].dir, dir,
+        "Cursor stays on the toggled folder")
+    end
+    local function status()
+      return git_test_command({ "status", "--porcelain" }, repo)
+    end
+
+    toggle("dir")
+    assert_eq(status(), table.concat({
+      "M  dir/a.txt",
+      "D  dir/gone.txt",
+      "R  dir/sub/old.txt -> dir/sub/new.txt",
+      " M outside.txt",
+      "",
+    }, "\n"), "Staging a folder stages every file under it and nothing else")
+
+    toggle("dir")
+    assert_eq(git_test_command({ "diff", "--cached", "--name-only" }, repo), "",
+      "Toggling a fully staged folder unstages it")
+
+    vim.api.nvim_win_close(nav_win, true)
+    vim.api.nvim_set_current_win(previous_win)
+    vim.api.nvim_buf_delete(nav_buf, { force = true })
+  end
+
   do
     local nav_buf = vim.api.nvim_create_buf(false, true)
     local original_file_stage_states = git_mod.file_stage_states

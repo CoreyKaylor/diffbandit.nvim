@@ -1250,6 +1250,23 @@ function M.toggle_file_stage(root, entry)
   return M.stage_file(root, entry)
 end
 
+function M.toggle_entries_stage_async(root, entries, _, unstage, _, callback)
+  local token = pending.begin("hg_toggle_entries_stage")
+  vim.schedule(function()
+    local ok, err = pcall(function()
+      for _, entry in ipairs(entries) do
+        set_selected(root, entry.path, not unstage)
+      end
+      bump_generation()
+      callback(true)
+    end)
+    pending.done(token)
+    if not ok then
+      error(err, 0)
+    end
+  end)
+end
+
 function M.toggle_file_stage_async(root, entry, _, state, callback)
   local token = pending.begin("hg_toggle_file_stage")
   vim.schedule(function()

@@ -197,7 +197,7 @@ do
       panel_initial_selection = 1,
     })))
   end
-  local STAGE = "DiffBandit: Stage or unstage the selected file"
+  local STAGE = "DiffBandit: Stage or unstage the selected file or folder"
   local AMEND = "DiffBandit: Toggle amend mode"
 
   local session = start_panel({})
